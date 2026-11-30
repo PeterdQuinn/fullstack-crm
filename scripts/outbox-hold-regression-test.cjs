@@ -264,6 +264,7 @@ function automationHarness({ leads, sendEmail }) {
   assert.equal(sendResult.sent, 1);
   assert.equal(sendResult.skipped, 2);
   assert.equal(sendResult.heldForReview, 1);
+  assert.equal(JSON.stringify(sendResult.skipReasons), JSON.stringify({ outbox_review_hold: 1, outbox_cancelled_by_suppression_or_duplicate: 1 }));
   assert.equal(sentCalls.length, 3, "review-held and cancelled leads did not stop the next eligible recipient");
 
   const unverifiedLead = { ...lead, id: "44444444-4444-4444-8444-444444444444", contact_basis: "public business listing, B2B outreach" };
@@ -271,6 +272,7 @@ function automationHarness({ leads, sendEmail }) {
   const unverifiedResult = await unverifiedHarness.automation.runAutomationPhase("send");
   assert.equal(unverifiedResult.sent, 0);
   assert.equal(unverifiedResult.skipped, 1);
+  assert.equal(JSON.stringify(unverifiedResult.skipReasons), JSON.stringify({ contact_basis_unverified: 1 }));
   assert.ok(unverifiedHarness.recordUpdates.some((update) => update.last_outreach_skip_reason === "contact_basis_unverified"));
 
   const outboxUnverified = outboxHarness({ lead: { ...lead, contact_basis: "public business listing, B2B outreach" } });

@@ -92,7 +92,7 @@ export type PhaseResult =
       /** "archive" (default, reversible) or "delete" (ALLOW_LEAD_DELETION=true). */
       retirementMode: "archive" | "delete";
     }
-  | { phase: "send"; eligible: number; sent: number; skipped: number; heldForReview?: number; heldForQualification?: number; emailed: EmailedLead[] };
+  | { phase: "send"; eligible: number; sent: number; skipped: number; heldForReview?: number; heldForQualification?: number; skipReasons: Record<string, number>; emailed: EmailedLead[] };
 
 // Hard deletion is opt-in and OFF unless ALLOW_LEAD_DELETION is exactly "true".
 // Anything else — unset, "false", "1", "yes" — archives. Fail-safe by design:
@@ -469,6 +469,11 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
     let skipped = 0;
     let heldForReview = 0;
     let heldForQualification = 0;
+    const skipReasons: Record<string, number> = {};
+    const recordSkip = async (leadId: string, reason: string) => {
+      await recordOutreachCheck(leadId, reason);
+      skipReasons[reason] = (skipReasons[reason] || 0) + 1;
+    };
     const emailed: EmailedLead[] = [];
 
     for (const lead of leads || []) {
@@ -486,19 +491,19 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
       const score = summary?.lead_score || 0;
 
       if (!scoreAllowsSend(score) || !lead.email) {
-        await recordOutreachCheck(lead.id, !lead.email ? "missing_email" : "score_not_sendable");
+        await recordSkip(lead.id, !lead.email ? "missing_email" : "score_not_sendable");
         skipped++;
         continue;
       }
 
       if (!hasVerifiedContactBasis(lead.contact_basis)) {
-        await recordOutreachCheck(lead.id, "contact_basis_unverified");
+        await recordSkip(lead.id, "contact_basis_unverified");
         skipped++;
         continue;
       }
 
       if (!(lead.email_sent_count > 0) && !hasSourcedOperationalNeed(lead, summary)) {
-        await recordOutreachCheck(lead.id, "sourced_operational_need_required");
+        await recordSkip(lead.id, "sourced_operational_need_required");
         heldForQualification++;
         skipped++;
         continue;
@@ -513,7 +518,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
       // A resolver blip must not condemn a lead: skip this run and retry next.
       if (!mailability.ok && mailability.transient) {
         console.warn(`Deferring ${lead.business_name}: ${lead.email} — ${mailability.reason}`);
-        await recordOutreachCheck(lead.id, "mailbox_check_temporarily_unavailable");
+        await recordSkip(lead.id, "mailbox_check_temporarily_unavailable");
         skipped++;
         continue;
       }
@@ -526,7 +531,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
             suppressed_at: new Date().toISOString() })
           .eq("id", lead.id);
         await logStatusChange({ leadId: lead.id, from: (lead as any).status ?? null, to: "Bad Email", source: "automation", reason: mailability.reason });
-        await recordOutreachCheck(lead.id, "invalid_email_address");
+        await recordSkip(lead.id, "invalid_email_address");
         skipped++;
         continue;
       }
@@ -541,7 +546,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
 
       const emailNum = (lead.email_sent_count || 0) + 1;
       if (emailNum > 3) {
-        await recordOutreachCheck(lead.id, "per_lead_send_limit_reached");
+        await recordSkip(lead.id, "per_lead_send_limit_reached");
         skipped++;
         continue;
       }
@@ -577,13 +582,13 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
         });
       } catch (err) {
         if (err instanceof PersistedEmailReviewHoldError) {
-          await recordOutreachCheck(lead.id, "outbox_review_hold");
+          await recordSkip(lead.id, "outbox_review_hold");
           heldForReview++;
           skipped++;
           continue;
         }
         if (err instanceof PersistedEmailCancelledError) {
-          await recordOutreachCheck(lead.id, "outbox_cancelled_by_suppression_or_duplicate");
+          await recordSkip(lead.id, "outbox_cancelled_by_suppression_or_duplicate");
           skipped++;
           continue;
         }
@@ -592,7 +597,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
       }
     }
 
-    return { phase: "send", eligible: (leads || []).length, sent, skipped, heldForReview, heldForQualification, emailed };
+    return { phase: "send", eligible: (leads || []).length, sent, skipped, heldForReview, heldForQualification, skipReasons, emailed };
   }
 
   throw new Error(`Unknown automation phase: ${phase}`);
