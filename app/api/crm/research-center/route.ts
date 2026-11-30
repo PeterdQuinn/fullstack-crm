@@ -34,7 +34,7 @@ export async function GET() {
     const { data, error } = await supabase
       .from("leads")
       .select(`
-        id, business_name, owner_name, contact_name, phone, email, website,
+        id, business_name, owner_name, contact_name, phone, email, website, contact_basis, contact_basis_logged_at,
         address, city, state, postal_code, niche, industry, status,
         short_description, technologies, current_software, source,
         employees, employee_count, annual_revenue, founded_year,
@@ -85,6 +85,7 @@ export async function GET() {
 
     return NextResponse.json((data || []).map((lead: any) => {
       const researchFacts = factsByLead.get(lead.id) || buildResearchFacts(lead);
+      if (lead.contact_basis) researchFacts.unshift({ field_name: "contact_basis", label: "Contact basis", value: lead.contact_basis, certainty: "single_source", source_label: lead.contact_basis_logged_at ? "Verified contact source recorded in CRM" : "Existing CRM contact basis", source_url: String(lead.contact_basis).startsWith("Business email published on ") ? lead.website : null, source_count: 1, researched_at: lead.contact_basis_logged_at || lead.updated_at });
       const intelligence = intelligenceByLead.get(lead.id) as any;
       const internetFacts = (observationsByLead.get(lead.id) || []).filter((item: any) => item.identity_score >= 40).slice(0, 10).map((item: any, index: number) => ({ field_name: `internet_${item.category}_${index}`, label: item.signal, value: item.value, certainty: item.evidence_type === "verified" ? "verified" : "single_source", source_label: `${item.source_label}${item.corroboration_count > 1 ? ` (${item.corroboration_count} sources)` : ""}`, source_url: item.source_url, source_count: item.corroboration_count || 1, researched_at: item.published_at || item.observed_at }));
       researchFacts.unshift(...internetFacts);
@@ -119,17 +120,37 @@ export async function GET() {
 async function selectedResearch(lead: any) {
   let scraped: any = {};
   if (lead.website) {
-    const base = (process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000").replace(/\/$/, "");
+    const appUrl = process.env.NEXT_PUBLIC_APP_URL || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "");
+    const cronSecret = process.env.CRON_SECRET;
+    if (!appUrl || !cronSecret) {
+      throw new Error("Research scraper is not configured for authenticated production access");
+    }
+    const base = appUrl.replace(/\/$/, "");
     const response = await fetch(`${base}/api/scrape-phone`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${cronSecret}`,
+      },
+      cache: "no-store",
       body: JSON.stringify({ website: lead.website, business_name: lead.business_name, city: lead.city || "", fast: true }),
     });
-    if (response.ok) scraped = await response.json();
+    if (!response.ok) {
+      // Keep provider and credential details out of logs and API responses.
+      console.error("Research scraper request failed", { status: response.status });
+      throw new Error(`Research scraper request failed with HTTP ${response.status}`);
+    }
+    scraped = await response.json();
   }
 
   const updates: Record<string, unknown> = {};
-  if (scraped.email && !lead.email && !JUNK_EMAIL.test(scraped.email) && looksLikeRealEmail(scraped.email)) updates.email = scraped.email;
+  if (scraped.email && !JUNK_EMAIL.test(scraped.email) && looksLikeRealEmail(scraped.email)) {
+    if (!lead.email) updates.email = scraped.email;
+    if ((!lead.email || lead.email.trim().toLowerCase() === scraped.email.trim().toLowerCase()) && !lead.contact_basis) {
+      updates.contact_basis = `Business email published on ${lead.website}`;
+      updates.contact_basis_logged_at = new Date().toISOString();
+    }
+  }
   if (scraped.phone && !lead.phone) updates.phone = scraped.phone;
   if (scraped.owner && !lead.owner_name) updates.owner_name = scraped.owner;
   if (scraped.current_software && !lead.current_software) updates.current_software = scraped.current_software;
