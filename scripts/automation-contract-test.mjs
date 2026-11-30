@@ -475,6 +475,10 @@ check("a busy Overpass reports as temporary, not broken", discoverySources.inclu
 check("Overpass still degrades to empty rather than throwing", discoverySources.includes("return [];"));
 check("selected AI research remains manual", researchCenter.includes("Run AI Research") && researchRoute.includes('action === "research"'));
 check("research transfers are explicit", researchRoute.includes('action === "approve_email"') && researchRoute.includes('action === "move_calls"'));
+check("internal research scraper uses the configured cron bearer credential", researchRoute.includes('Authorization: `Bearer ${cronSecret}`') && researchRoute.includes('const cronSecret = process.env.CRON_SECRET'));
+check("production research scraper never falls back to localhost", !researchRoute.includes('|| \"http://localhost:3000\"') && researchRoute.includes('process.env.VERCEL_URL'));
+check("research stores contact basis only when the exact business email is verified on its website", researchRoute.includes('lead.email.trim().toLowerCase() === scraped.email.trim().toLowerCase()') && researchRoute.includes('Business email published on ${lead.website}'));
+check("Research Center returns and displays contact basis evidence", researchRoute.includes('contact_basis, contact_basis_logged_at') && researchRoute.includes('label: \"Contact basis\"'));
 check("research findings preserve source review", researchCenter.includes("Open every source") && researchRoute.includes("sourceCandidates") && researchRoute.includes("new Map"));
 check("research facts use explicit certainty levels", researchCenter.includes("Single source") && researchCenter.includes("AI inference") && researchCenter.includes("Not found"));
 check("low confidence research requires review", researchRoute.includes("Low confidence research must be checked") && researchCenter.includes("researchReviewed"));
