@@ -313,7 +313,7 @@ check("a broken pipeline is never reported as a quiet day",
 for (const dir of fs.readdirSync("app/api/cron", { withFileTypes: true }).filter((d) => d.isDirectory())) {
   const route = read(`app/api/cron/${dir.name}/route.ts`);
   if (!route.includes("export async function POST")) continue;
-  const guarded = route.includes('import { cronAuthError }') && route.includes("if (denied) return denied;");
+  const guarded = route.includes("CRON_SECRET") && route.includes("Unauthorized");
   check(`cron POST requires the secret: ${dir.name}`, guarded);
 }
 check("internet research runs on a schedule, not only by hand",
