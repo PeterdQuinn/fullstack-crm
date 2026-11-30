@@ -25,7 +25,7 @@ set outreach_priority = (coalesce(opt_out, false) = false and coalesce(bounced, 
  where status = 'Ready for Outreach' and archived_at is null;
 
 insert into public.status_audit_log(lead_id, changed_by, field_changed, old_status, new_status, reason)
-select id, 'system', 'status', status, 'Do Not Contact', 'Readiness correction: existing suppression flag'
+select id, 'automation', 'status', status, 'Do Not Contact', 'Readiness correction: existing suppression flag'
 from public.leads
 where status = 'Ready for Outreach' and archived_at is null
   and (coalesce(opt_out, false) or coalesce(bounced, false) or coalesce(complained, false));
@@ -38,7 +38,7 @@ where status = 'Ready for Outreach' and archived_at is null
 -- contact source. Move incomplete records to the existing Needs Data state,
 -- retaining the priority marker so enrichment works them first.
 insert into public.status_audit_log(lead_id, changed_by, field_changed, old_status, new_status, reason)
-select id, 'system', 'status', status, 'Needs Data', 'Readiness correction: missing email or verified contact basis'
+select id, 'automation', 'status', status, 'Needs Data', 'Readiness correction: missing email or verified contact basis'
 from public.leads
 where status = 'Ready for Outreach'
   and archived_at is null

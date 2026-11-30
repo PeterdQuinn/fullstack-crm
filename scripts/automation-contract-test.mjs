@@ -292,6 +292,7 @@ check("the database promotion rule matches the application send bar",
 
 const readinessMigration = read("supabase/migrations/032_outreach_readiness_and_backlog.sql");
 check("legacy outreach records are prioritized and incomplete readiness is audited", readinessMigration.includes("outreach_priority") && readinessMigration.includes("last_outreach_skip_reason") && readinessMigration.includes("Needs Data"));
+check("readiness migration writes valid audit actors", !readinessMigration.includes("'system'") && readinessMigration.includes("'automation'"));
 check("database scoring requires email, verified source and clean suppression state", readinessMigration.includes("contact_basis") && readinessMigration.includes("opt_out") && readinessMigration.includes("complained"));
 check("a public-source contact basis is accepted", contactBasis.hasVerifiedContactBasis("Business email published on https://example.com"));
 check("generic B2B wording is not accepted as contact-source evidence", !contactBasis.hasVerifiedContactBasis("public business listing, B2B outreach"));
