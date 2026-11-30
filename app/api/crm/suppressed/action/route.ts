@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { logStatusChange } from "@/lib/audit";
 import { isPermanentlySuppressed } from "@/lib/suppression";
+import { hasVerifiedContactBasis } from "@/lib/contact-basis";
 
 // Actions on a suppressed lead.
 //
@@ -27,7 +28,7 @@ export async function POST(req: NextRequest) {
 
     const { data: lead, error } = await supabase
       .from("leads")
-      .select("id, business_name, status, phone, email, website, opt_out, bounced, complained, suppression_kind")
+      .select("id, business_name, status, phone, email, website, contact_basis, opt_out, bounced, complained, suppression_kind")
       .eq("id", leadId).is("archived_at", null).single();
     if (error || !lead) return NextResponse.json({ error: "Lead not found" }, { status: 404 });
 
@@ -62,6 +63,9 @@ export async function POST(req: NextRequest) {
     // retry_email: only ever for a failure we recorded as temporary.
     if (lead.suppression_kind !== "transient") {
       return NextResponse.json({ error: "Only a temporary failure can be retried. Find a new address instead." }, { status: 409 });
+    }
+    if (!lead.email || !hasVerifiedContactBasis(lead.contact_basis)) {
+      return NextResponse.json({ error: "A verified email source is required before retrying outreach." }, { status: 409 });
     }
     const { error: saveError } = await supabase.from("leads").update({
       bounced: false, status: "Ready for Outreach",

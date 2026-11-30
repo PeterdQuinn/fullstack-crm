@@ -3,6 +3,7 @@ import { Resend } from "resend";
 import { randomUUID } from "node:crypto";
 import { canonicalMailbox, mailboxSearch, mailboxSendBlock, DUPLICATE_MAILBOX_HOLD } from "@/lib/outreach-identity";
 import { sendBlockedReason } from "@/lib/email-templates";
+import { hasVerifiedContactBasis } from "@/lib/contact-basis";
 
 const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
 const INELIGIBLE_RECIPIENT = "Recipient no longer eligible";
@@ -83,11 +84,12 @@ async function deliver(item: any): Promise<{ id: string }> {
   }
   if (item.lead_id) {
     const { data: lead, error } = await db.from("leads")
-      .select("email,status,opt_out,bounced,complained,archived_at").eq("id", item.lead_id).single();
+      .select("email,status,opt_out,bounced,complained,archived_at,contact_basis").eq("id", item.lead_id).single();
     if (error) throw new Error(`Cannot verify saved recipient: ${error.message}`);
     const cold = /^email_[123]$/.test(item.message_type);
     if (lead.opt_out || lead.bounced || lead.complained || lead.archived_at || lead.status === "Do Not Contact" ||
         lead.email?.toLowerCase() !== item.recipient.toLowerCase() ||
+        (cold && !hasVerifiedContactBasis(lead.contact_basis)) ||
         (cold && !["Ready for Outreach", "Follow-Up Scheduled", "Email 1 Sent", "Email 2 Sent"].includes(lead.status))) {
       const { error: saveError } = await db.from("email_outbox").update({ status: "cancelled", error_message: "Recipient no longer eligible" }).eq("id", item.id);
       if (saveError) throw new Error(saveError.message);

@@ -527,6 +527,10 @@ function LeadDetailPanel({ lead, callLogs, notes, appointments, tab, setTab, sho
             <button onClick={() => deleteLead(lead.id)} title="Permanently delete this lead and all its data" className="text-xs px-2 py-1 rounded-lg bg-status-lost/10 text-status-lost hover:bg-status-lost transition-colors font-medium">Delete lead data</button>
           </div>
         </div>
+        {lead.last_outreach_skip_reason && <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          <span className="font-semibold">Outreach held:</span> {String(lead.last_outreach_skip_reason).replaceAll("_", " ")}.
+          {lead.last_outreach_checked_at && <span className="text-amber-700"> Last checked {new Date(lead.last_outreach_checked_at).toLocaleString()}.</span>}
+        </div>}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3">
           {lead.phone && lead.phone !== "N/A" && <a href={`https://voice.google.com/u/0/calls?a=nc,${lead.phone.replace(/[^0-9]/g, "")}`} target="_blank" rel="noreferrer" className="inline-flex items-center justify-center gap-1 px-3 py-2 bg-brand text-white text-sm font-medium rounded-lg hover:bg-brand-dark transition-colors">📞 Call</a>}
           {lead.phone && lead.phone !== "N/A" && <a href={`https://voice.google.com/u/0/messages?a=nc,${lead.phone.replace(/[^0-9]/g, "")}`} target="_blank" rel="noreferrer" className="inline-flex items-center justify-center gap-1 px-3 py-2 bg-brand text-white text-sm font-medium rounded-lg hover:bg-brand transition-colors">💬 Text</a>}

@@ -16,6 +16,7 @@ const errorModule=load('email-outbox',{
   '@supabase/supabase-js':{createClient:()=>({})},resend:{Resend:class{}},
   'node:crypto':{randomUUID:()=> 'mock-id'},'@/lib/outreach-identity':identity,
   '@/lib/email-templates':{sendBlockedReason:()=>null},
+  '@/lib/contact-basis':{hasVerifiedContactBasis:value=>String(value||'').includes('published on https://')},
 });
 const {PersistedEmailReviewHoldError,PersistedEmailCancelledError}=errorModule;
 async function main(){
@@ -40,28 +41,30 @@ async function main(){
       then(resolve){resolve({error:null})},
       single:async()=>({error:null,data:table==='email_outbox'
         ? {id:'held',lead_id:'one',recipient,message_type:'email_1',status:'pending'}
-        : columns==='tenant_id'?{tenant_id:'tenant'}:{email:recipient,status:'Ready for Outreach'}}),
+        : columns==='tenant_id'?{tenant_id:'tenant'}:{email:recipient,status:'Ready for Outreach',contact_basis:'Business email published on https://example.com'}}),
     };return q;
   },rpc(){providerCalls++;throw Error('Unexpected provider claim');}};
   const {sendSavedEmail}=load('email-outbox',{
     '@supabase/supabase-js':{createClient:()=>db},resend:{Resend:class{constructor(){providerCalls++;}}},
     'node:crypto':{randomUUID:()=> 'mock-id'},'@/lib/outreach-identity':identity,
     '@/lib/email-templates':{sendBlockedReason:()=>null},
+    '@/lib/contact-basis':{hasVerifiedContactBasis:value=>String(value||'').includes('published on https://')},
   });
   await assert.rejects(()=>sendSavedEmail(recipient,'subject','body'),e=>e.name==='PersistedEmailReviewHoldError');
   assert.equal(saved.status,'needs_review');
   assert.equal(saved.error_message,DUPLICATE_MAILBOX_HOLD);
   assert.equal(providerCalls,0);
 
-  const list=['held','eligible'].map(id=>({id,business_name:id,email:id+'@example.invalid',industry:'roofing',lead_ai_summaries:[{lead_score:75}]}));
+  const list=['held','eligible'].map(id=>({id,business_name:id,email:id+'@example.invalid',contact_basis:'Business email published on https://example.invalid',industry:'roofing',lead_ai_summaries:[{lead_score:75}]}));
   const pipelineDb={from(table){
-    const q={select:()=>q,eq:()=>q,gte:()=>q,not:()=>q,neq:()=>q,lt:()=>q,in:()=>q,is:()=>q,
+    const q={select:()=>q,eq:()=>q,gte:()=>q,not:()=>q,neq:()=>q,lt:()=>q,in:()=>q,is:()=>q,update:()=>q,
       then(resolve){resolve({count:0,error:null});},limit:async()=>({data:list,error:null}),
       single:async()=>({data:{niches:['roofing']},error:null})};
     return q;
   }};
   const getPipeline=sendEmail=>load('automation',{
     '@supabase/supabase-js':{createClient:()=>pipelineDb},'@/lib/ai-scoring':{},'@/lib/acquisition-qualification':{hasSourcedOperationalNeed:()=>true},'@/lib/resend':{sendEmail},'@/lib/outreach-identity':identity,
+    '@/lib/contact-basis':{hasVerifiedContactBasis:value=>String(value||'').includes('published on https://')},'@/lib/server-app-origin':{serverAppOrigin:()=> 'https://crm.example.invalid'},
     '@/lib/email-outbox':{PersistedEmailReviewHoldError,PersistedEmailCancelledError},
     '@/lib/email-templates':{sendBlockedReason:()=>null,renderOutreachEmail:()=>({subject:'subject',html:'body',bodyText:'body'})},
     '@/lib/outreach-markets':{marketApproved:()=>true},'@/lib/email-sequence':{},'@/lib/audit':{},

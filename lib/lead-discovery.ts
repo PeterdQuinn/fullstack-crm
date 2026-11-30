@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { canonicalMailbox, mailboxSearch } from "@/lib/outreach-identity";
+import { serverAppOrigin } from "@/lib/server-app-origin";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -103,7 +104,7 @@ export async function enrichLeadEmail(lead: DiscoveredLead): Promise<DiscoveredL
   if (!lead.website) return lead;
 
   try {
-    const res = await fetch(`${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}/api/scrape-phone`, {
+    const res = await fetch(`${serverAppOrigin()}/api/scrape-phone`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -213,8 +214,10 @@ export async function importLeads(leads: DiscoveredLead[]): Promise<{
           complained: false,
           // Consent / legal basis, logged at first capture (Discovery is the
           // only entry point that sources leads from public listings).
-          contact_basis: process.env.LEAD_CONTACT_BASIS || "public business listing, B2B outreach",
-          contact_basis_logged_at: new Date().toISOString(),
+          // Never invent a contact source. The sender holds records until a
+          // specific, reviewable source is recorded.
+          contact_basis: process.env.LEAD_CONTACT_BASIS || null,
+          contact_basis_logged_at: process.env.LEAD_CONTACT_BASIS ? new Date().toISOString() : null,
           email_sent_count: 0,
         })
         .select("id");

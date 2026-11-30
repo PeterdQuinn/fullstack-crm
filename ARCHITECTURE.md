@@ -20,10 +20,14 @@ See [the incremental workspace plan](docs/HQ_WORKSPACE_REFACTOR.md) for the
 two-workspace hierarchy, nested HVAC, permissions and separate insurance context
 migration. Existing CRM and insurance routes remain operational modules.
 
+Migration 032 prioritizes the legacy outreach queue, records each lead's latest
+outreach hold reason, corrects incomplete "Ready for Outreach" statuses, and
+requires a verified contact source before score promotion or email delivery.
+
 | | |
 |---|---|
 | **Stack** | Next.js 14 (App Router) · TypeScript · Supabase/Postgres · Tailwind |
-| **Size** | ~19,000 lines across `app/` and `lib/` · 61 API routes · 14 CRM pages · 50 libs · 21 migrations |
+| **Size** | ~19,000 lines across `app/` and `lib/` · 61 API routes · 14 CRM pages · 50 libs · 32 migrations |
 | **Deploy** | Vercel, auto-deploy from `main` → `fullstack-crm-nine.vercel.app` |
 | **Scheduler** | GitHub Actions (`.github/workflows/cron.yml`) — `vercel.json` declares no crons |
 | **Auth** | Signed session cookie from `/login` (`lib/session.ts`), verified in middleware; HTTP Basic as a second door; `CRON_SECRET` on every `/api/cron/*` verb and on `/api/scrape-phone`; provider signatures on webhooks. See **Security**. |

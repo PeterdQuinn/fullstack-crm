@@ -27,9 +27,9 @@ function loadTs(file, mocks) {
 function outboxHarness(opts = {}) {
   const state = {
     row: opts.row ? { ...opts.row } : null,
-    lead: opts.lead || { id: "lead-1", email: "shared@example.com", status: "Ready for Outreach", tenant_id: "tenant-a", opt_out: false, bounced: false, complained: false, archived_at: null },
+    lead: opts.lead || { id: "lead-1", email: "shared@example.com", status: "Ready for Outreach", contact_basis: "Business email published on https://example.com", tenant_id: "tenant-a", opt_out: false, bounced: false, complained: false, archived_at: null },
     peers: opts.peers || [
-      { id: "lead-1", email: "shared@example.com", tenant_id: "tenant-a", status: "Ready for Outreach", opt_out: false, bounced: false, complained: false },
+      { id: "lead-1", email: "shared@example.com", tenant_id: "tenant-a", status: "Ready for Outreach", contact_basis: "Business email published on https://example.com", opt_out: false, bounced: false, complained: false },
     ],
     history: opts.history || [],
     peerTenantFilters: [],
@@ -116,11 +116,13 @@ function outboxHarness(opts = {}) {
     "node:crypto": require("node:crypto"),
     "@/lib/outreach-identity": identity,
     "@/lib/email-templates": { sendBlockedReason: () => null },
+    "@/lib/contact-basis": { hasVerifiedContactBasis: (value) => String(value || "").includes("published on https://") },
   });
   return { state, db, identity, outbox };
 }
 
 function automationHarness({ leads, sendEmail }) {
+  const recordUpdates = [];
   const db = {
     from(table) {
       let countQuery = false;
@@ -128,6 +130,7 @@ function automationHarness({ leads, sendEmail }) {
         select(_fields, options) { countQuery = Boolean(options && options.head); return q; },
         eq() { return q; }, neq() { return q; }, not() { return q; }, is() { return q; },
         in() { return q; }, gte() { return q; }, lt() { return q; }, limit() { return q; }, order() { return q; },
+        update(values) { recordUpdates.push({ table: "leads", ...values }); return q; },
         single() { return Promise.resolve({ data: { niches: ["HVAC"] }, error: null }); },
         then(resolve, reject) {
           const result = table === "outreach_log" && countQuery
@@ -147,10 +150,13 @@ function automationHarness({ leads, sendEmail }) {
     "node:crypto": require("node:crypto"),
     "@/lib/outreach-identity": identity,
     "@/lib/email-templates": { sendBlockedReason: () => null },
+    "@/lib/contact-basis": { hasVerifiedContactBasis: (value) => String(value || "").includes("published on https://") },
   });
   const automation = loadTs("lib/automation.ts", {
     "@supabase/supabase-js": { createClient: () => db },
     "@/lib/ai-scoring": { scoreLead: async () => ({}) },
+    "@/lib/contact-basis": { hasVerifiedContactBasis: (value) => String(value || "").includes("published on https://") },
+    "@/lib/server-app-origin": { serverAppOrigin: () => "https://crm.example.invalid" },
     "@/lib/acquisition-qualification": { hasSourcedOperationalNeed: () => true },
     "@/lib/resend": { sendEmail },
     "@/lib/email-outbox": errorModule,
@@ -169,11 +175,11 @@ function automationHarness({ leads, sendEmail }) {
       scoreAllowsSend: (score) => score >= 20 && score !== 50,
     },
   });
-  return { automation, errorModule };
+  return { automation, errorModule, recordUpdates };
 }
 
 (async () => {
-  const lead = { id: "11111111-1111-4111-8111-111111111111", business_name: "Test HVAC", email: "shared@example.com", city: "Mesa", state: "AZ", status: "Ready for Outreach", email_sent_count: 0, industry: "HVAC", lead_ai_summaries: [{ lead_score: 80 }], lead_internet_observations: [] };
+  const lead = { id: "11111111-1111-4111-8111-111111111111", business_name: "Test HVAC", email: "shared@example.com", contact_basis: "Business email published on https://example.com", city: "Mesa", state: "AZ", status: "Ready for Outreach", email_sent_count: 0, industry: "HVAC", lead_ai_summaries: [{ lead_score: 80 }], lead_internet_observations: [] };
   const key = "crm-" + lead.id + "-email-1";
 
   // Existing exact duplicate hold is terminal until an owner explicitly resolves it.
@@ -259,6 +265,17 @@ function automationHarness({ leads, sendEmail }) {
   assert.equal(sendResult.skipped, 2);
   assert.equal(sendResult.heldForReview, 1);
   assert.equal(sentCalls.length, 3, "review-held and cancelled leads did not stop the next eligible recipient");
+
+  const unverifiedLead = { ...lead, id: "44444444-4444-4444-8444-444444444444", contact_basis: "public business listing, B2B outreach" };
+  const unverifiedHarness = automationHarness({ leads: [unverifiedLead], sendEmail: async () => { throw new Error("must not send"); } });
+  const unverifiedResult = await unverifiedHarness.automation.runAutomationPhase("send");
+  assert.equal(unverifiedResult.sent, 0);
+  assert.equal(unverifiedResult.skipped, 1);
+  assert.ok(unverifiedHarness.recordUpdates.some((update) => update.last_outreach_skip_reason === "contact_basis_unverified"));
+
+  const outboxUnverified = outboxHarness({ lead: { ...lead, contact_basis: "public business listing, B2B outreach" } });
+  await assert.rejects(outboxUnverified.outbox.sendSavedEmail(lead.email, "subject", "body", undefined, key), (err) => err.name === "PersistedEmailCancelledError");
+  assert.equal(outboxUnverified.state.providerCalls.length, 0, "unverified sources never reach the mail provider");
 
   const { automation: providerFailureAutomation } = automationHarness({ leads: [lead], sendEmail: async () => { throw new Error("Resend provider unavailable"); } });
   await assert.rejects(providerFailureAutomation.runAutomationPhase("send"), /Resend provider unavailable/);

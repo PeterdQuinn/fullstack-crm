@@ -122,6 +122,26 @@ export function identityMatch(lead: LeadIdentity, result: FirecrawlResult) {
   return { score: Math.min(100, score), reasons, accepted: score >= 40 || Boolean(leadHost && resultHost === leadHost) };
 }
 
+const NON_BUSINESS_HOSTS = /(^|\.)(facebook|instagram|linkedin|yelp|yellowpages|mapquest|bbb|chamberofcommerce|google|bing|duckduckgo|manta|angi|angieslist|homeadvisor|thumbtack|nextdoor|foursquare|crunchbase|indeed|glassdoor)\./i;
+
+/** Discover an official site only when the existing research provider returns
+ * an identity-matched result. Directory/social pages are not saved as sites. */
+export async function discoverOfficialBusinessWebsite(lead: LeadIdentity): Promise<{ website: string; sourceUrl: string } | null> {
+  if (!isFirecrawlConfigured()) return null;
+  const identity = `"${lead.business_name}" ${[lead.city, lead.state, "United States"].filter(Boolean).join(" ")} official website`;
+  const result = await firecrawl("search", { query: identity, limit: 5, sources: ["web"], location: [lead.city, lead.state, "United States"].filter(Boolean).join(","), country: "US", timeout: 10_000 });
+  const candidates = (result.data?.web || []) as FirecrawlResult[];
+  for (const candidate of candidates) {
+    if (!candidate.url || !/^https?:\/\//i.test(candidate.url)) continue;
+    let parsed: URL;
+    try { parsed = new URL(candidate.url); } catch { continue; }
+    if (NON_BUSINESS_HOSTS.test(parsed.hostname)) continue;
+    if (!identityMatch(lead, candidate).accepted) continue;
+    return { website: `${parsed.protocol}//${parsed.hostname}`, sourceUrl: candidate.url };
+  }
+  return null;
+}
+
 function publishedDate(text: string): string | undefined {
   const match = text.match(/\b(20\d{2})[-\/]([01]?\d)[-\/]([0-3]?\d)\b|\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+([0-3]?\d),?\s+(20\d{2})\b/i);
   if (!match) return undefined;
