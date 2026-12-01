@@ -236,6 +236,9 @@ const enrichDeadline = Number((/deadlineMs = ([\d_]+)/.exec(enrichLib)?.[1] || "
 const enrichCeiling = Number((/maxDuration = ([\d_]+)/.exec(enrichRoute)?.[1] || "").replace(/_/g, "")) * 1000;
 check("enrichment works a real batch, not three leads a day",
   enrichBatch >= 12 && routeBatch >= 12 && routeBatch === enrichBatch);
+check("enrichment isolates website-backed prospects from Firecrawl search failures",
+  enrichLib.includes('const websiteBackedQuery = () => baseQuery().not("website", "is", null).neq("website", "")') &&
+  (enrichLib.match(/websiteBackedQuery\(\)/g) || []).length >= 2);
 check("a bigger enrichment batch cannot outrun the route budget",
   enrichDeadline > 0 && enrichCeiling > 0 && enrichDeadline < enrichCeiling &&
   enrichLib.includes("Date.now() - startedAt > deadlineMs"));
