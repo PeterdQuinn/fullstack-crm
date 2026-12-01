@@ -303,6 +303,13 @@ check("website-less priority records use identity-matched existing research", re
 check("scoring uses one-record bounded invocations and closes stale runs", scoringCron.includes("const BATCH = 1") && scoringCron.includes("staleRunsMarkedFailed"));
 check("incomplete contacts are held instead of retired", read("lib/automation.ts").includes("incompleteHeld") && !read("lib/automation.ts").includes("incompleteToDelete"));
 check("outreach skip reasons are stored on the lead record", read("lib/automation.ts").includes("last_outreach_skip_reason") && read("app/api/admin/all-leads/route.ts").includes("last_outreach_skip_reason"));
+check("email enrichment replaces an empty or generic contact basis with its website source",
+  enrichLib.includes("&& existingBasis && !/^") && enrichLib.includes("updates.contact_basis = `Business email published on ${lead.website}`"));
+check("enrichment refreshes persistent eligibility reasons after data changes",
+  enrichLib.includes('updates.last_outreach_skip_reason = "missing_email"') &&
+  enrichLib.includes('updates.last_outreach_skip_reason = "contact_basis_unverified"') &&
+  enrichLib.includes('updates.last_outreach_skip_reason = !summary') &&
+  enrichLib.includes('"score_missing"') && enrichLib.includes('"score_below_threshold"'));
 check("the final outbox boundary enforces contact-source eligibility", read("lib/email-outbox.ts").includes("hasVerifiedContactBasis(lead.contact_basis)"));
 const previousAppUrl = process.env.NEXT_PUBLIC_APP_URL;
 const previousVercelUrl = process.env.VERCEL_URL;
