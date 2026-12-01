@@ -308,6 +308,10 @@ check("email enrichment replaces an empty or generic contact basis with its webs
   enrichLib.includes("(!existingBasis || /^") &&
   enrichLib.includes("emailForEvidence.toLowerCase() === scrapedEmail.toLowerCase()") &&
   enrichLib.includes("updates.contact_basis = `Business email published on ${lead.website}`"));
+check("contacts needing source verification are prioritized for enrichment",
+  enrichLib.includes("const aNeedsSource = Boolean(String(a.email || \"\").trim())") &&
+  enrichLib.includes("const bNeedsSource = Boolean(String(b.email || \"\").trim())") &&
+  enrichLib.includes("aNeedsSource ? -1 : 1"));
 check("enrichment refreshes persistent eligibility reasons after data changes",
   enrichLib.includes('updates.last_outreach_skip_reason = "missing_email"') &&
   enrichLib.includes('updates.last_outreach_skip_reason = "contact_basis_unverified"') &&

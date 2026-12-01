@@ -60,7 +60,7 @@ export async function enrichLeadsBatch(batchSize = 20, deadlineMs = 75_000): Pro
   const limit = Math.min(batchSize, 25);
   const baseQuery = () => supabase
     .from("leads")
-    .select("id, business_name, website, city, state, email, phone, owner_name, short_description, current_software, technologies, address, contact_basis, outreach_priority, status")
+    .select("id, business_name, website, city, state, email, phone, owner_name, short_description, current_software, technologies, address, contact_basis, outreach_priority, status, updated_at")
     .eq("opt_out", false)
     .eq("bounced", false)
     .eq("complained", false)
@@ -69,14 +69,22 @@ export async function enrichLeadsBatch(batchSize = 20, deadlineMs = 75_000): Pro
   const websiteBackedQuery = () => baseQuery().not("website", "is", null).neq("website", "");
 
   const [priorityResult, generalResult] = await Promise.all([
-    websiteBackedQuery().eq("outreach_priority", true).order("updated_at", { ascending: true }).limit(limit * 10),
-    websiteBackedQuery().order("updated_at", { ascending: true }).limit(limit * 10),
+    websiteBackedQuery().eq("outreach_priority", true).order("updated_at", { ascending: true }).limit(limit * 25),
+    websiteBackedQuery().order("updated_at", { ascending: true }).limit(limit * 25),
   ]);
   const error = priorityResult.error || generalResult.error;
-  const leads = [...new Map([...(priorityResult.data || []), ...(generalResult.data || [])]
+  const candidates = [...new Map([...(priorityResult.data || []), ...(generalResult.data || [])]
     .map((lead: any) => [lead.id, lead])).values()]
-    .filter((lead: any) => !String(lead.email || "").trim() || !hasVerifiedContactBasis(lead.contact_basis))
-    .slice(0, limit);
+    .filter((lead: any) => !String(lead.email || "").trim() || !hasVerifiedContactBasis(lead.contact_basis));
+  // Verify contacts that already have an email first: a confirmed public source
+  // can make those records eligible without another discovery round.
+  candidates.sort((a: any, b: any) => {
+    const aNeedsSource = Boolean(String(a.email || "").trim()) && !hasVerifiedContactBasis(a.contact_basis);
+    const bNeedsSource = Boolean(String(b.email || "").trim()) && !hasVerifiedContactBasis(b.contact_basis);
+    if (aNeedsSource !== bNeedsSource) return aNeedsSource ? -1 : 1;
+    return String(a.updated_at || "").localeCompare(String(b.updated_at || ""));
+  });
+  const leads = candidates.slice(0, limit);
 
   if (error) {
     return { processed: 0, updated: 0, emailsFound: 0, socialsFound: 0, errors: 0, error: error?.message };
