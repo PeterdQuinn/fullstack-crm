@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { scoreLead, FALLBACK_PAIN_POINT } from "@/lib/ai-scoring";
 import { FALLBACK_SCORE } from "@/lib/score-thresholds";
+import { serverAppOrigin } from "@/lib/server-app-origin";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -17,7 +18,7 @@ export const maxDuration = 60;
 
 async function scrapeLeadData(lead: any, timeoutMs: number) {
   try {
-    const res = await fetch(`${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}/api/scrape-phone`, {
+    const res = await fetch(`${serverAppOrigin()}/api/scrape-phone`, {
       method: "POST",
       signal: AbortSignal.timeout(timeoutMs),
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.CRON_SECRET}` },
@@ -52,25 +53,25 @@ async function handleGET(req: NextRequest) {
 
   try {
     console.log("🔄 Starting discovered leads processor...");
-    // Leave fifteen seconds of the route limit for persistence/finalization.
-    const deadlineAt = Date.now() + 45_000;
+    // A single record per invocation keeps provider calls and persistence well
+    // inside Vercel's hard runtime limit. The database row is the checkpoint.
+    const deadlineAt = Date.now() + 35_000;
 
-    const BATCH = 3;
+    const BATCH = 1;
+    const staleBefore = new Date(Date.now() - 5 * 60_000).toISOString();
+    const staleResult = await supabase.from("automation_runs")
+      .update({ status: "failed", result: { error: "Execution exceeded runtime; safely closed as stale before retry" }, finished_at: new Date().toISOString() })
+      .eq("stage", "process-discovered-leads").eq("status", "running").lt("started_at", staleBefore).select("id");
+    if (staleResult.error) console.error("Could not close stale scoring runs:", staleResult.error.message);
+    const staleRunsMarkedFailed = staleResult.data?.length || 0;
     const unscoredQueue = () => supabase.from("leads")
       .select("*,lead_ai_summaries()")
-      .eq("status", "New").is("archived_at", null)
+      .in("status", ["New", "Needs Data", "Ready for Outreach"]).is("archived_at", null)
       .eq("opt_out", false).eq("bounced", false).eq("complained", false)
       .is("lead_ai_summaries", null)
-      .order("created_at", { ascending: true }).order("id");
-    const markets = ["hvac", "roof", "flooring", "independent insurance"];
-    const preferred = markets.flatMap(market => ["industry", "niche"].map(field => `${field}.ilike.*${market}*`)).join(",");
-    const [priority, general] = await Promise.all([
-      unscoredQueue().or(preferred).limit(BATCH - 1),
-      unscoredQueue().limit(BATCH),
-    ]);
-    if (priority.error || general.error) throw priority.error || general.error;
-    const pool = [...new Map([...(priority.data || []), ...(general.data || [])]
-      .map(lead => [lead.id, lead])).values()];
+      .order("outreach_priority", { ascending: false }).order("created_at", { ascending: true }).order("id");
+    const { data: pool, error: poolError } = await unscoredQueue().limit(BATCH);
+    if (poolError) throw poolError;
 
     // Leads whose ONLY score is the placeholder written while every provider was
     // down. They are invisible to the anti-join above — they do have a summary
@@ -106,7 +107,7 @@ async function handleGET(req: NextRequest) {
         .neq("status", "Do Not Contact");
       if (mustHaveEmail) query = query.not("email", "is", null).neq("email", "");
       const { data: stale, error: staleError } = await query
-        .order("updated_at", { ascending: true })
+        .order("outreach_priority", { ascending: false }).order("updated_at", { ascending: true })
         .limit(limit);
       if (staleError) {
         console.error("Failed to load leads holding a placeholder score:", staleError);
@@ -130,6 +131,7 @@ async function handleGET(req: NextRequest) {
       return NextResponse.json({
         success: true,
         processed: 0,
+        staleRunsMarkedFailed,
         message: "No new leads to process",
       });
     }
@@ -194,6 +196,7 @@ async function handleGET(req: NextRequest) {
       scraped,
       scored,
       failed,
+      staleRunsMarkedFailed,
       message: `Processed ${processed} leads: scraped ${scraped}, scored ${scored}`,
     });
   } catch (error) {

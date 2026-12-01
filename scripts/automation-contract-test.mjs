@@ -51,6 +51,8 @@ fs.writeFileSync(
         // Imported by research-evidence.ts; must be emitted or the rewrite
         // below would point at a file that does not exist.
         "lib/hvac-signals.ts",
+        "lib/contact-basis.ts",
+        "lib/server-app-origin.ts",
       ],
     },
     null,
@@ -84,6 +86,8 @@ const emailSequence = await import(`file://${path.join(out, "email-sequence.js")
 const leadStats = await import(`file://${path.join(out, "lead-stats.js")}`);
 const researchEvidence = await import(`file://${path.join(out, "research-evidence.js")}`);
 const internetIntelligence = await import(`file://${path.join(out, "internet-intelligence.js")}`);
+const contactBasis = await import(`file://${path.join(out, "contact-basis.js")}`);
+const serverAppOrigin = await import(`file://${path.join(out, "server-app-origin.js")}`);
 
 let passed = 0;
 let failed = 0;
@@ -285,6 +289,32 @@ check("a placeholder score is re-scored, not left forever",
 const scoreFn = read("supabase/migrations/019_score_bar_and_placeholder_rescore.sql");
 check("the database promotion rule matches the application send bar",
   scoreFn.includes("points >= 20 and points <> 50") && scoreFn.includes("Ready for Outreach"));
+
+const readinessMigration = read("supabase/migrations/032_outreach_readiness_and_backlog.sql");
+check("legacy outreach records are prioritized and incomplete readiness is audited", readinessMigration.includes("outreach_priority") && readinessMigration.includes("last_outreach_skip_reason") && readinessMigration.includes("Needs Data"));
+check("readiness migration writes valid audit actors", !readinessMigration.includes("'system'") && readinessMigration.includes("'automation'"));
+check("database scoring requires email, verified source and clean suppression state", readinessMigration.includes("contact_basis") && readinessMigration.includes("opt_out") && readinessMigration.includes("complained"));
+check("a public-source contact basis is accepted", contactBasis.hasVerifiedContactBasis("Business email published on https://example.com"));
+check("generic B2B wording is not accepted as contact-source evidence", !contactBasis.hasVerifiedContactBasis("public business listing, B2B outreach"));
+check("website-less priority records use identity-matched existing research", read("lib/enrich.ts").includes("outreach_priority") && read("lib/enrich.ts").includes("discoverOfficialBusinessWebsite"));
+check("scoring uses one-record bounded invocations and closes stale runs", scoringCron.includes("const BATCH = 1") && scoringCron.includes("staleRunsMarkedFailed"));
+check("incomplete contacts are held instead of retired", read("lib/automation.ts").includes("incompleteHeld") && !read("lib/automation.ts").includes("incompleteToDelete"));
+check("outreach skip reasons are stored on the lead record", read("lib/automation.ts").includes("last_outreach_skip_reason") && read("app/api/admin/all-leads/route.ts").includes("last_outreach_skip_reason"));
+check("the final outbox boundary enforces contact-source eligibility", read("lib/email-outbox.ts").includes("hasVerifiedContactBasis(lead.contact_basis)"));
+const previousAppUrl = process.env.NEXT_PUBLIC_APP_URL;
+const previousVercelUrl = process.env.VERCEL_URL;
+const previousNodeEnv = process.env.NODE_ENV;
+delete process.env.NEXT_PUBLIC_APP_URL;
+process.env.VERCEL_URL = "crm.example.invalid";
+process.env.NODE_ENV = "production";
+check("production internal calls resolve to the deployed origin", serverAppOrigin.serverAppOrigin() === "https://crm.example.invalid");
+delete process.env.VERCEL_URL;
+let productionOriginFailedClosed = false;
+try { serverAppOrigin.serverAppOrigin(); } catch { productionOriginFailedClosed = true; }
+check("production internal calls never silently fall back to localhost", productionOriginFailedClosed);
+if (previousAppUrl === undefined) delete process.env.NEXT_PUBLIC_APP_URL; else process.env.NEXT_PUBLIC_APP_URL = previousAppUrl;
+if (previousVercelUrl === undefined) delete process.env.VERCEL_URL; else process.env.VERCEL_URL = previousVercelUrl;
+if (previousNodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = previousNodeEnv;
 
 check("a blocked page is retried as a real navigation before being written off",
   read("app/api/scrape-phone/route.ts").includes("NAVIGATION_HEADERS") &&

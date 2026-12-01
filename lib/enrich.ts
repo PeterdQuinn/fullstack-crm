@@ -1,5 +1,10 @@
 import { createClient } from "@supabase/supabase-js";
 import { looksLikeRealEmail } from "@/lib/email-validation";
+import { discoverOfficialBusinessWebsite } from "@/lib/internet-intelligence";
+import { hasVerifiedContactBasis } from "@/lib/contact-basis";
+import { scoreAllowsSend } from "@/lib/score-thresholds";
+import { logStatusChange } from "@/lib/audit";
+import { serverAppOrigin } from "@/lib/server-app-origin";
 
 // Shared lead-enrichment batch logic, callable in-process from the admin route
 // (manual) or the cron route (automated). Scrapes each lead's website via the
@@ -18,7 +23,7 @@ const JUNK_EMAIL = /duckduckgo|example\.(com|org|net)|error|noreply|no-reply|@se
 async function scrapeLeadData(lead: any) {
   try {
     const res = await fetch(
-      `${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}/api/scrape-phone`,
+      `${serverAppOrigin()}/api/scrape-phone`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.CRON_SECRET}` },
@@ -28,6 +33,7 @@ async function scrapeLeadData(lead: any) {
           city: lead.city || "",
           fast: true, // static-only scrape — fast enough for the cron timeout
         }),
+        signal: AbortSignal.timeout(8_000),
       }
     );
     return await res.json();
@@ -46,34 +52,31 @@ export type EnrichResult = {
   error?: string;
 };
 
-// batchSize was 3 against three runs a day — nine scrape attempts daily to work
-// through 126 leads that have a website but no email. At a realistic hit rate
-// that fed the sender roughly three new addresses a day, so the daily send cap
-// was never the binding constraint; supply was. deadlineMs stops the loop
-// starting another lead near the route's 120s ceiling.
-//
-// 20 against a 75s deadline, not 12 against 45s: measured on live leads the
-// static scrape now averages ~2s, so the old budget left most of the route's
-// 120s ceiling unused while 196 leads waited with a website and no address.
+// Work the existing outreach queue before the general backlog. The explicit
+// priority flag is set by the additive migration for the reported 430-record
+// backlog; records without a site use the existing Firecrawl search path.
 export async function enrichLeadsBatch(batchSize = 20, deadlineMs = 75_000): Promise<EnrichResult> {
   const startedAt = Date.now();
-  // Leads with a website to scrape but no email yet — those unblock the email
-  // queue. Ordered oldest-touched-first, and every processed lead's updated_at
-  // is bumped, so repeated cron runs rotate through the whole backlog instead
-  // of retrying the same few.
-  const { data: leads, error } = await supabase
+  const limit = Math.min(batchSize, 25);
+  const baseQuery = () => supabase
     .from("leads")
-    .select("id, business_name, website, city, email, phone, owner_name, short_description, current_software, technologies, address")
-    .not("website", "is", null)
-    .neq("website", "")
-    .or("email.is.null,email.eq.")
+    .select("id, business_name, website, city, state, email, phone, owner_name, short_description, current_software, technologies, address, contact_basis, outreach_priority, status")
     .eq("opt_out", false)
+    .eq("bounced", false)
+    .eq("complained", false)
     .neq("status", "Do Not Contact")
     .is("archived_at", null)
-    .order("updated_at", { ascending: true })
-    .limit(Math.min(batchSize, 25));
+    .or("email.is.null,email.eq.");
 
-  if (error || !leads) {
+  const [priorityResult, generalResult] = await Promise.all([
+    baseQuery().eq("outreach_priority", true).order("updated_at", { ascending: true }).limit(limit),
+    baseQuery().order("updated_at", { ascending: true }).limit(limit * 3),
+  ]);
+  const error = priorityResult.error || generalResult.error;
+  const leads = [...new Map([...(priorityResult.data || []), ...(generalResult.data || [])]
+    .map((lead: any) => [lead.id, lead])).values()].slice(0, limit);
+
+  if (error) {
     return { processed: 0, updated: 0, emailsFound: 0, socialsFound: 0, errors: 0, error: error?.message };
   }
 
@@ -83,10 +86,27 @@ export async function enrichLeadsBatch(batchSize = 20, deadlineMs = 75_000): Pro
     if (Date.now() - startedAt > deadlineMs) break;
     result.processed++;
     try {
-      const s = await scrapeLeadData(lead);
+      if (!lead.website) {
+        const discovered = await discoverOfficialBusinessWebsite(lead);
+        if (discovered) {
+          lead.website = discovered.website;
+          const { error: websiteError } = await supabase.from("leads").update({ website: discovered.website, updated_at: new Date().toISOString() }).eq("id", lead.id);
+          if (websiteError) throw websiteError;
+        }
+      }
+      const s = lead.website ? await scrapeLeadData(lead) : {};
 
       const updates: any = {};
       if (s.email && !lead.email && !JUNK_EMAIL.test(s.email) && looksLikeRealEmail(s.email)) { updates.email = s.email; result.emailsFound++; }
+      // Record the actual public source only when the address was extracted
+      // from this business's declared website; a generic discovery label is
+      // not sufficient basis for outbound contact.
+      if (updates.email && lead.website && !/^(public business listing,?\s*b2b outreach|b2b outreach|unknown|unverified)$/i.test(String(lead.contact_basis || "").trim())) {
+        // Preserve an existing, more specific source record.
+      } else if (updates.email && lead.website) {
+        updates.contact_basis = `Business email published on ${lead.website}`;
+        updates.contact_basis_logged_at = new Date().toISOString();
+      }
       if (s.phone && !lead.phone) updates.phone = s.phone;
       if (s.owner && !lead.owner_name) updates.owner_name = s.owner;
       if (s.current_software && !lead.current_software) updates.current_software = s.current_software;
@@ -100,6 +120,21 @@ export async function enrichLeadsBatch(batchSize = 20, deadlineMs = 75_000): Pro
       updates.updated_at = new Date().toISOString();
       const { error: saveError } = await supabase.from("leads").update(updates).eq("id", lead.id);
       if (saveError) throw saveError;
+
+      const availableEmail = updates.email || lead.email;
+      const availableBasis = updates.contact_basis || lead.contact_basis;
+      if (lead.outreach_priority && availableEmail && hasVerifiedContactBasis(availableBasis)) {
+        const { data: summary, error: summaryError } = await supabase.from("lead_ai_summaries")
+          .select("lead_score").eq("lead_id", lead.id).maybeSingle();
+        if (summaryError) throw summaryError;
+        if (summary && scoreAllowsSend(summary.lead_score)) {
+          const oldStatus = String(lead.status || "Needs Data");
+          const { data: restored, error: readyError } = await supabase.from("leads").update({ status: "Ready for Outreach", outreach_priority: false })
+            .eq("id", lead.id).eq("outreach_priority", true).eq("opt_out", false).eq("bounced", false).eq("complained", false).is("archived_at", null).select("id").maybeSingle();
+          if (readyError) throw readyError;
+          if (restored) await logStatusChange({ leadId: lead.id, from: oldStatus, to: "Ready for Outreach", source: "automation", reason: "Prioritized backlog contact source and email verified" });
+        }
+      }
 
       const socials = [
         { platform: "facebook", url: s.facebook_url },
@@ -125,6 +160,8 @@ export async function enrichLeadsBatch(batchSize = 20, deadlineMs = 75_000): Pro
           result.socialsFound++;
         }
       }
+      // Keep prioritized leads queued until a real score and a verified contact
+      // source make them eligible. The score RPC clears this marker safely.
     } catch (error) {
       console.error(`Enrich error for ${lead.business_name}:`, error);
       result.errors++;

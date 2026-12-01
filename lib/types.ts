@@ -35,6 +35,10 @@ export interface Lead {
   bounced?: boolean;
   complained?: boolean;
   email_sent_count?: number;
+  contact_basis?: string | null;
+  outreach_priority?: boolean;
+  last_outreach_skip_reason?: string | null;
+  last_outreach_checked_at?: string | null;
   created_at: string;
   updated_at: string;
 }

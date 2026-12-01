@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { hasVerifiedContactBasis } from "@/lib/contact-basis";
 import { generateLeadSummary } from "@/lib/grok";
 
 const supabase = createClient(
@@ -54,11 +55,11 @@ export async function POST(req: NextRequest) {
           // Set status to Ready for Outreach if not already sent emails
           const { data: existing } = await supabase
             .from("leads")
-            .select("status, email_sent_count")
+            .select("status, email, contact_basis, email_sent_count, opt_out, bounced, complained, archived_at")
             .eq("id", lead.id)
             .single();
 
-          if (existing && (!existing.status || existing.status === "New")) {
+          if (existing && (!existing.status || existing.status === "New") && existing.email && hasVerifiedContactBasis(existing.contact_basis) && !existing.opt_out && !existing.bounced && !existing.complained && !existing.archived_at) {
             await supabase
               .from("leads")
               .update({ status: "Ready for Outreach" })

@@ -8,6 +8,7 @@ import { buildResearchFacts } from "@/lib/research-evidence";
 import { researchInternetPresence, type InternetObservation } from "@/lib/internet-intelligence";
 import { EMAIL_FAILURE_STATUS } from "@/lib/suppression";
 import { TERMINAL_STATUSES } from "@/lib/queue-definitions";
+import { hasVerifiedContactBasis } from "@/lib/contact-basis";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -238,6 +239,7 @@ export async function POST(req: NextRequest) {
       const { data: score } = await supabase.from("lead_ai_summaries").select("lead_score, confidence_level").eq("lead_id", leadId).maybeSingle();
       const market = String(lead.industry || lead.niche || "").toLowerCase();
       if (!lead.email) return NextResponse.json({ error: "An email address is required before approval" }, { status: 409 });
+      if (!hasVerifiedContactBasis(lead.contact_basis)) return NextResponse.json({ error: "A verified contact source is required before email approval" }, { status: 409 });
       if (market !== "hvac") return NextResponse.json({ error: "Only HVAC leads can enter this email workflow" }, { status: 409 });
       if (!score || !scoreAllowsSend(score.lead_score)) return NextResponse.json({ error: `A reviewed score of at least ${SCORE_SEND_THRESHOLD} is required (an exact ${FALLBACK_SCORE} means the scorers were down)` }, { status: 409 });
       if (score.confidence_level === "low" && researchReviewed !== true) return NextResponse.json({ error: "Low confidence research must be checked against its sources before approval" }, { status: 409 });

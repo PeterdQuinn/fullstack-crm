@@ -4,6 +4,7 @@ export const fetchCache = "force-no-store";
 export const revalidate = 0;
 import { createClient } from "@supabase/supabase-js";
 import { logStatusChange } from "@/lib/audit";
+import { hasVerifiedContactBasis } from "@/lib/contact-basis";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -66,9 +67,12 @@ export async function POST(req: NextRequest) {
 
     if (action === "update_lead") {
       if (!body.id || !body.updates || typeof body.updates !== "object") return failure("Lead and updates are required", 400);
-      const { data: current, error: readError } = await supabase.from("leads").select("status, opt_out, bounced, complained").eq("id", body.id).single();
+      const { data: current, error: readError } = await supabase.from("leads").select("status, email, contact_basis, opt_out, bounced, complained, archived_at").eq("id", body.id).single();
       if (readError) return failure("Lead was not found", 404);
       const { id: ignoredId, created_at: ignoredCreated, workspace_id: ignoredWorkspace, business_unit: ignoredUnit, ...updates } = body.updates;
+      if (updates.status === "Ready for Outreach" && (!current.email || !hasVerifiedContactBasis(current.contact_basis) || current.opt_out || current.bounced || current.complained || current.archived_at)) {
+        return failure("A valid email, verified contact source, and clear suppression status are required before outreach readiness.", 409);
+      }
       if ((current.opt_out || current.status === "Do Not Contact" || current.bounced || current.complained) &&
           (updates.opt_out === false || updates.status && updates.status !== "Do Not Contact")) {
         return failure("This lead is suppressed. Restore requires a dedicated reviewed action.", 409);

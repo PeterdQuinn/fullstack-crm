@@ -11,6 +11,8 @@ import { phoenixDayStartIso } from "@/lib/lead-stats";
 import { checkMailability } from "@/lib/email-validation";
 import { verifiedOutreachDetail } from "@/lib/internet-intelligence";
 import { FALLBACK_SCORE, SCORE_KEEP_THRESHOLD, SCORE_SEND_THRESHOLD, scoreAllowsSend } from "@/lib/score-thresholds";
+import { hasVerifiedContactBasis } from "@/lib/contact-basis";
+import { serverAppOrigin } from "@/lib/server-app-origin";
 
 // Shared automation-pipeline logic, callable in-process (from the cron) or via
 // the /api/admin/automation-pipeline HTTP route (from the UI). Running it
@@ -31,7 +33,9 @@ const SCRAPE_TIMEOUT_MS = 9000;
 // Leads scored per run — kept small (2–3) so a full batch (each an AI call plus
 // a possible enrichment scrape) finishes well inside the ~60s function limit.
 // Batches of 10 reliably 504'd; 3 completes with headroom.
-const SCORE_BATCH = 3;
+// A single lead keeps sequential scrape + hosted-model inference safely below
+// the platform deadline; each cron invocation is a durable checkpoint.
+const SCORE_BATCH = 1;
 // Max emails per run. Sends fewer if fewer qualify — never forces a number.
 // 3 scheduled runs a day x 15 = 45, so DAILY_SEND_CAP is the real governor.
 // At 10 the per-run cap silently capped the day at 30 and the daily cap never bound.
@@ -61,6 +65,15 @@ const REQUIRED_FIELDS = ["business_name", "email", "phone"] as const;
 // must never receive another cold touch from the send phase.
 const SENDABLE_STATUSES = ["Ready for Outreach", "Follow-Up Scheduled"] as const;
 
+/** The generic discovery default is not contact-source evidence. */
+async function recordOutreachCheck(leadId: string, reason: string | null): Promise<void> {
+  const { error } = await supabase.from("leads").update({
+    last_outreach_skip_reason: reason,
+    last_outreach_checked_at: new Date().toISOString(),
+  }).eq("id", leadId);
+  if (error) console.error(`Could not persist outreach eligibility for lead ${leadId}: ${error.message}`);
+}
+
 type EmailedLead = { business_name: string; email: string; city: string | null; state: string | null };
 
 export type PhaseResult =
@@ -70,14 +83,16 @@ export type PhaseResult =
       considered: number;
       scored: number;
       kept: number;
+      readyForOutreach: number;
       deleted: number;
       fallback: number;
       incompleteDeleted: number;
+      incompleteHeld: number;
       enriched: number;
       /** "archive" (default, reversible) or "delete" (ALLOW_LEAD_DELETION=true). */
       retirementMode: "archive" | "delete";
     }
-  | { phase: "send"; eligible: number; sent: number; skipped: number; heldForReview?: number; heldForQualification?: number; emailed: EmailedLead[] };
+  | { phase: "send"; eligible: number; sent: number; skipped: number; heldForReview?: number; heldForQualification?: number; skipReasons: Record<string, number>; emailed: EmailedLead[] };
 
 // Hard deletion is opt-in and OFF unless ALLOW_LEAD_DELETION is exactly "true".
 // Anything else — unset, "false", "1", "yes" — archives. Fail-safe by design:
@@ -119,7 +134,7 @@ async function scrapeLeadData(lead: any) {
   const timer = setTimeout(() => controller.abort(), SCRAPE_TIMEOUT_MS);
   try {
     const res = await fetch(
-      `${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}/api/scrape-phone`,
+      `${serverAppOrigin()}/api/scrape-phone`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.CRON_SECRET}` },
@@ -190,10 +205,11 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
 
     const { data: pool } = await supabase
       .from("leads")
-      .select(
-        "id, business_name, email, phone, city, state, website, owner_name, short_description, industry, current_software, technologies, created_at"
-      )
+      .select("id, business_name, email, phone, city, state, website, owner_name, short_description, industry, niche, current_software, technologies, contact_basis, created_at, outreach_priority, status")
       .is("archived_at", null)
+      .eq("opt_out", false).eq("bounced", false).eq("complained", false)
+      .in("status", ["New", "Needs Data", "Ready for Outreach"])
+      .order("outreach_priority", { ascending: false })
       .order("created_at", { ascending: true })
       .limit(SCORE_BATCH * 40);
     const candidates = (pool || [])
@@ -203,15 +219,13 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
     let considered = 0;
     let scored = 0;
     let kept = 0;
+    let readyForOutreach = 0;
     let fallback = 0;
     let enriched = 0;
 
-    // Deletions are DEFERRED: nothing is deleted inside the scoring loop. We
-    // collect ids here and delete only after the loop finishes cleanly. If the
-    // function times out (or throws) mid-batch, execution never reaches the
-    // deletion block, so a failed/partial run deletes nothing — a pure no-op,
-    // the same protection principle as the fallback-score guard below.
-    const incompleteToDelete: string[] = []; // failed the completeness gate (never scored)
+    // A low real score is archived only after the loop completes. Missing
+    // contact fields are held as Needs Data and never retire a prospect.
+    let incompleteHeld = 0;
     const belowThresholdToDelete: string[] = []; // real provider scored them under the bar
 
     const isBlank = (v: any) => v === null || v === undefined || String(v).trim() === "";
@@ -230,8 +244,8 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
 
         // --- Data-completeness gate (item 5) ---
         // Required fields must all be present. Missing ones get ONE targeted,
-        // cheap enrichment attempt; if still missing, the lead is queued for
-        // deletion AFTER the batch completes (never mid-loop).
+        // cheap enrichment attempt; if still missing, retain the lead in Needs
+        // Data for future enrichment.
         let missing = REQUIRED_FIELDS.filter((f) => isBlank((lead as any)[f]));
         if (missing.length > 0) {
           // The only cheap scraper path (scrape-phone) can fill email/phone and
@@ -251,10 +265,15 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
           }
 
           if (missing.length > 0) {
-            // Still missing a required field after the enrichment attempt.
-            // Defer the delete — a timeout must never orphan-delete a lead
-            // that was never actually scored.
-            incompleteToDelete.push(lead.id);
+            // Missing contact data is a recoverable hold, never a reason to
+            // archive or delete a legitimate prospect.
+            const { error: holdError } = await supabase.from("leads").update({
+              status: "Needs Data",
+              last_outreach_skip_reason: missing.includes("email") ? "missing_email" : "missing_phone",
+              last_outreach_checked_at: new Date().toISOString(),
+            }).eq("id", lead.id);
+            if (holdError) throw holdError;
+            incompleteHeld++;
             continue;
           }
         }
@@ -302,12 +321,17 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
           kept++;
           const { data: leadData } = await supabase
             .from("leads")
-            .select("status")
+            .select("status,email,contact_basis,opt_out,bounced,complained,archived_at")
             .eq("id", lead.id)
             .single();
-          if (leadData && (!leadData.status || leadData.status === "New")) {
-            await supabase.from("leads").update({ status: "Ready for Outreach" }).eq("id", lead.id);
-            await logStatusChange({ leadId: lead.id, from: leadData.status ?? null, to: "Ready for Outreach", source: "automation" });
+          if (leadData && ["New", "Needs Data", "Scored"].includes(leadData.status)) {
+            const ready = !!leadData.email && hasVerifiedContactBasis(leadData.contact_basis) && !leadData.opt_out && !leadData.bounced && !leadData.complained && !leadData.archived_at;
+            const nextStatus = ready ? "Ready for Outreach" : "Needs Data";
+            const { error: statusError } = await supabase.from("leads").update({ status: nextStatus, outreach_priority: ready ? false : lead.outreach_priority }).eq("id", lead.id);
+            if (statusError) throw statusError;
+            if (ready) readyForOutreach++;
+            else await recordOutreachCheck(lead.id, !leadData.email ? "missing_email" : "contact_basis_unverified");
+            await logStatusChange({ leadId: lead.id, from: leadData.status ?? null, to: nextStatus, source: "automation", reason: ready ? undefined : "Score retained; outreach contact eligibility is incomplete" });
           }
         } else {
           // A REAL provider judged this lead below the bar (item 4). Defer the
@@ -321,21 +345,14 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
     }
 
     // --- Retirement block: reached ONLY if the scoring loop completed. ---
-    // A timeout/crash during the loop skips all of this, guaranteeing that a
-    // failed run retires nothing.
-    //
     // DEFAULT IS ARCHIVE, NOT DELETE. `delete` on leads cascades to call_logs,
     // lead_notes, appointments, outreach_log, lead_ai_summaries, lead_socials
     // and status_audit_log — so a hard delete also destroys the audit trail
     // that would explain it, with no undo. Archived rows are stamped and
     // filtered out of every candidate query instead, which is operationally
     // identical for the pipeline and fully reversible.
-    let incompleteDeleted = 0;
+    const incompleteDeleted = 0;
     let deleted = 0;
-    for (const id of incompleteToDelete) {
-      await retireLead(id, "incomplete: missing a required field after enrichment");
-      incompleteDeleted++;
-    }
     for (const id of belowThresholdToDelete) {
       await retireLead(id, `below threshold: real score < ${SCORE_KEEP_THRESHOLD}`);
       deleted++;
@@ -346,6 +363,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
       considered,
       scored,
       kept,
+      readyForOutreach,
       // `deleted` / `incompleteDeleted` are RETIREMENT counts. Under the default
       // archive mode nothing is destroyed — the names are kept so existing
       // consumers of this payload keep working; retirementMode says which
@@ -353,6 +371,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
       deleted,
       fallback,
       incompleteDeleted,
+      incompleteHeld,
       enriched,
       retirementMode: hardDeleteEnabled() ? "delete" : "archive",
     };
@@ -375,7 +394,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
       const q = supabase
         .from("leads")
         .select(
-          "id, business_name, email, city, state, status, owner_name, industry, niche, email_sent_count, pain_point, lead_ai_summaries!inner(recommended_first_message, recommended_follow_up, lead_score, main_pain_point, best_attack_angle), lead_internet_observations(*)"
+          "id, business_name, email, contact_basis, city, state, status, owner_name, industry, niche, email_sent_count, pain_point, lead_ai_summaries!inner(recommended_first_message, recommended_follow_up, lead_score, main_pain_point, best_attack_angle), lead_internet_observations(*)"
         )
         .eq("opt_out", false)
         .eq("bounced", false)
@@ -450,6 +469,11 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
     let skipped = 0;
     let heldForReview = 0;
     let heldForQualification = 0;
+    const skipReasons: Record<string, number> = {};
+    const recordSkip = async (leadId: string, reason: string) => {
+      await recordOutreachCheck(leadId, reason);
+      skipReasons[reason] = (skipReasons[reason] || 0) + 1;
+    };
     const emailed: EmailedLead[] = [];
 
     for (const lead of leads || []) {
@@ -467,11 +491,19 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
       const score = summary?.lead_score || 0;
 
       if (!scoreAllowsSend(score) || !lead.email) {
+        await recordSkip(lead.id, !lead.email ? "missing_email" : "score_not_sendable");
+        skipped++;
+        continue;
+      }
+
+      if (!hasVerifiedContactBasis(lead.contact_basis)) {
+        await recordSkip(lead.id, "contact_basis_unverified");
         skipped++;
         continue;
       }
 
       if (!(lead.email_sent_count > 0) && !hasSourcedOperationalNeed(lead, summary)) {
+        await recordSkip(lead.id, "sourced_operational_need_required");
         heldForQualification++;
         skipped++;
         continue;
@@ -486,6 +518,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
       // A resolver blip must not condemn a lead: skip this run and retry next.
       if (!mailability.ok && mailability.transient) {
         console.warn(`Deferring ${lead.business_name}: ${lead.email} — ${mailability.reason}`);
+        await recordSkip(lead.id, "mailbox_check_temporarily_unavailable");
         skipped++;
         continue;
       }
@@ -498,6 +531,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
             suppressed_at: new Date().toISOString() })
           .eq("id", lead.id);
         await logStatusChange({ leadId: lead.id, from: (lead as any).status ?? null, to: "Bad Email", source: "automation", reason: mailability.reason });
+        await recordSkip(lead.id, "invalid_email_address");
         skipped++;
         continue;
       }
@@ -512,6 +546,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
 
       const emailNum = (lead.email_sent_count || 0) + 1;
       if (emailNum > 3) {
+        await recordSkip(lead.id, "per_lead_send_limit_reached");
         skipped++;
         continue;
       }
@@ -537,6 +572,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
         );
         // The outbox transaction saves the log, lead progress and next task.
         sent++;
+        await recordOutreachCheck(lead.id, null);
         // item 6: record exactly who was emailed and where.
         emailed.push({
           business_name: lead.business_name,
@@ -546,11 +582,13 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
         });
       } catch (err) {
         if (err instanceof PersistedEmailReviewHoldError) {
+          await recordSkip(lead.id, "outbox_review_hold");
           heldForReview++;
           skipped++;
           continue;
         }
         if (err instanceof PersistedEmailCancelledError) {
+          await recordSkip(lead.id, "outbox_cancelled_by_suppression_or_duplicate");
           skipped++;
           continue;
         }
@@ -559,7 +597,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
       }
     }
 
-    return { phase: "send", eligible: (leads || []).length, sent, skipped, heldForReview, heldForQualification, emailed };
+    return { phase: "send", eligible: (leads || []).length, sent, skipped, heldForReview, heldForQualification, skipReasons, emailed };
   }
 
   throw new Error(`Unknown automation phase: ${phase}`);

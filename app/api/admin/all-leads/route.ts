@@ -16,7 +16,7 @@ export async function GET(req: NextRequest) {
   try {
     const { data: leads, error } = await supabase
       .from("leads")
-      .select("id, business_name, owner_name, email, phone, website, status, email_sent_count, industry, niche, lead_ai_summaries(lead_score, confidence_level, recommended_follow_up)")
+      .select("id, business_name, owner_name, email, phone, website, status, email_sent_count, industry, niche, contact_basis, outreach_priority, last_outreach_skip_reason, last_outreach_checked_at, lead_ai_summaries(lead_score, confidence_level, recommended_follow_up)")
       .order("created_at", { ascending: false });
 
     if (error) {
