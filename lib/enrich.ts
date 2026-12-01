@@ -52,9 +52,9 @@ export type EnrichResult = {
   error?: string;
 };
 
-// Work the existing outreach queue before the general backlog. The explicit
-// priority flag is set by the additive migration for the reported 430-record
-// backlog; records without a site use the existing Firecrawl search path.
+// Work website-backed outreach records first. The no-website discovery path
+// depends on Firecrawl search; if that account is out of credits, those records
+// must not keep the independently runnable website enrichment batch stuck.
 export async function enrichLeadsBatch(batchSize = 20, deadlineMs = 75_000): Promise<EnrichResult> {
   const startedAt = Date.now();
   const limit = Math.min(batchSize, 25);
@@ -67,10 +67,11 @@ export async function enrichLeadsBatch(batchSize = 20, deadlineMs = 75_000): Pro
     .neq("status", "Do Not Contact")
     .is("archived_at", null)
     .or("email.is.null,email.eq.");
+  const websiteBackedQuery = () => baseQuery().not("website", "is", null).neq("website", "");
 
   const [priorityResult, generalResult] = await Promise.all([
-    baseQuery().eq("outreach_priority", true).order("updated_at", { ascending: true }).limit(limit),
-    baseQuery().order("updated_at", { ascending: true }).limit(limit * 3),
+    websiteBackedQuery().eq("outreach_priority", true).order("updated_at", { ascending: true }).limit(limit),
+    websiteBackedQuery().order("updated_at", { ascending: true }).limit(limit * 3),
   ]);
   const error = priorityResult.error || generalResult.error;
   const leads = [...new Map([...(priorityResult.data || []), ...(generalResult.data || [])]
