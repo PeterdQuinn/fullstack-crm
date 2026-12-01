@@ -238,7 +238,8 @@ check("enrichment works a real batch, not three leads a day",
   enrichBatch >= 12 && routeBatch >= 12 && routeBatch === enrichBatch);
 check("enrichment isolates website-backed prospects from Firecrawl search failures",
   enrichLib.includes('const websiteBackedQuery = () => baseQuery().not("website", "is", null).neq("website", "")') &&
-  (enrichLib.match(/websiteBackedQuery\(\)/g) || []).length >= 2);
+  (enrichLib.match(/websiteBackedQuery\(\)/g) || []).length >= 2 &&
+  enrichLib.includes("!hasVerifiedContactBasis(lead.contact_basis)"));
 check("a bigger enrichment batch cannot outrun the route budget",
   enrichDeadline > 0 && enrichCeiling > 0 && enrichDeadline < enrichCeiling &&
   enrichLib.includes("Date.now() - startedAt > deadlineMs"));
@@ -304,7 +305,9 @@ check("scoring uses one-record bounded invocations and closes stale runs", scori
 check("incomplete contacts are held instead of retired", read("lib/automation.ts").includes("incompleteHeld") && !read("lib/automation.ts").includes("incompleteToDelete"));
 check("outreach skip reasons are stored on the lead record", read("lib/automation.ts").includes("last_outreach_skip_reason") && read("app/api/admin/all-leads/route.ts").includes("last_outreach_skip_reason"));
 check("email enrichment replaces an empty or generic contact basis with its website source",
-  enrichLib.includes("&& existingBasis && !/^") && enrichLib.includes("updates.contact_basis = `Business email published on ${lead.website}`"));
+  enrichLib.includes("(!existingBasis || /^") &&
+  enrichLib.includes("emailForEvidence.toLowerCase() === scrapedEmail.toLowerCase()") &&
+  enrichLib.includes("updates.contact_basis = `Business email published on ${lead.website}`"));
 check("enrichment refreshes persistent eligibility reasons after data changes",
   enrichLib.includes('updates.last_outreach_skip_reason = "missing_email"') &&
   enrichLib.includes('updates.last_outreach_skip_reason = "contact_basis_unverified"') &&

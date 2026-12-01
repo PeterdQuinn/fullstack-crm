@@ -66,16 +66,17 @@ export async function enrichLeadsBatch(batchSize = 20, deadlineMs = 75_000): Pro
     .eq("complained", false)
     .neq("status", "Do Not Contact")
     .is("archived_at", null)
-    .or("email.is.null,email.eq.");
   const websiteBackedQuery = () => baseQuery().not("website", "is", null).neq("website", "");
 
   const [priorityResult, generalResult] = await Promise.all([
-    websiteBackedQuery().eq("outreach_priority", true).order("updated_at", { ascending: true }).limit(limit),
-    websiteBackedQuery().order("updated_at", { ascending: true }).limit(limit * 3),
+    websiteBackedQuery().eq("outreach_priority", true).order("updated_at", { ascending: true }).limit(limit * 10),
+    websiteBackedQuery().order("updated_at", { ascending: true }).limit(limit * 10),
   ]);
   const error = priorityResult.error || generalResult.error;
   const leads = [...new Map([...(priorityResult.data || []), ...(generalResult.data || [])]
-    .map((lead: any) => [lead.id, lead])).values()].slice(0, limit);
+    .map((lead: any) => [lead.id, lead])).values()]
+    .filter((lead: any) => !String(lead.email || "").trim() || !hasVerifiedContactBasis(lead.contact_basis))
+    .slice(0, limit);
 
   if (error) {
     return { processed: 0, updated: 0, emailsFound: 0, socialsFound: 0, errors: 0, error: error?.message };
@@ -98,14 +99,16 @@ export async function enrichLeadsBatch(batchSize = 20, deadlineMs = 75_000): Pro
       const s = lead.website ? await scrapeLeadData(lead) : {};
 
       const updates: any = {};
-      if (s.email && !lead.email && !JUNK_EMAIL.test(s.email) && looksLikeRealEmail(s.email)) { updates.email = s.email; result.emailsFound++; }
+      const scrapedEmail = String(s.email || "").trim();
+      const scrapedEmailIsValid = Boolean(scrapedEmail && !JUNK_EMAIL.test(scrapedEmail) && looksLikeRealEmail(scrapedEmail));
+      if (scrapedEmailIsValid && !lead.email) { updates.email = scrapedEmail; result.emailsFound++; }
       // Record the actual public source only when the address was extracted
       // from this business's declared website; a generic discovery label is
       // not sufficient basis for outbound contact.
+      const emailForEvidence = String(updates.email || lead.email || "").trim();
       const existingBasis = String(lead.contact_basis || "").trim();
-      if (updates.email && lead.website && existingBasis && !/^(public business listing,?\s*b2b outreach|b2b outreach|unknown|unverified)$/i.test(existingBasis)) {
-        // Preserve an existing, more specific source record.
-      } else if (updates.email && lead.website) {
+      if (scrapedEmailIsValid && lead.website && emailForEvidence.toLowerCase() === scrapedEmail.toLowerCase()
+        && (!existingBasis || /^(public business listing,?\s*b2b outreach|b2b outreach|unknown|unverified)$/i.test(existingBasis))) {
         updates.contact_basis = `Business email published on ${lead.website}`;
         updates.contact_basis_logged_at = new Date().toISOString();
       }
