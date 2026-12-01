@@ -46,6 +46,11 @@ on:
         default: automation
         type: choice
         options: [discover-leads, automation, enrich-leads, research-leads, process-discovered-leads, process-followups, daily-digest, poll-replies, insurance-pipeline]
+      batch_size:
+        description: "Enrichment records for a manual enrich-leads run (1–25)"
+        required: false
+        default: "20"
+        type: string
 
 concurrency:
   group: crm-pipeline
@@ -85,10 +90,20 @@ jobs:
           # reintroduce that failure.
           APP_URL: ${{ secrets.APP_URL || secrets.NEXT_PUBLIC_APP_URL || 'https://fullstack-crm-nine.vercel.app' }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          BATCH_SIZE: ${{ inputs.batch_size || '20' }}
         run: |
           set -euo pipefail
           ROUTE="${{ steps.pick.outputs.routes }}"
           [ -n "$ROUTE" ] || { echo "No route mapped to this trigger"; exit 0; }
+
+          METHOD=GET
+          # Keep the array nonempty under `set -u`; scheduled GETs send an empty body.
+          DATA_ARGS=(--data-raw "")
+          if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ] && [ "$ROUTE" = "enrich-leads" ]; then
+            [[ "${BATCH_SIZE:-20}" =~ ^([1-9]|1[0-9]|2[0-5])$ ]] || { echo "::error::batch_size must be between 1 and 25"; exit 1; }
+            METHOD=POST
+            DATA_ARGS=(--data-raw "{\"batchSize\":${BATCH_SIZE:-20}}")
+          fi
 
           # Fail loudly on an unset secret rather than emitting a bare 401.
           [ -n "${CRON_SECRET:-}" ] || { echo "::error::CRON_SECRET secret is empty"; exit 1; }
@@ -99,6 +114,7 @@ jobs:
             # deadline so a slow successful run is not reported as a client failure.
             # A disconnected request may already have sent mail: never retry it.
             if CODE=$(curl -sS -o body.json -w '%{http_code}' \
+                        -X "$METHOD" "${DATA_ARGS[@]}" \
                         --connect-timeout 15 --max-time 150 \
                         -H "Authorization: Bearer $CRON_SECRET" \
                         "$APP_URL/api/cron/$ROUTE"); then

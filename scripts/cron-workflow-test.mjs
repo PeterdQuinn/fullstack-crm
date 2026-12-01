@@ -26,6 +26,7 @@ try {
   fs.writeFileSync(path.join(temp, "sleep"), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
   fs.writeFileSync(path.join(temp, "curl"), `#!/bin/bash
 echo call >> calls
+printf '%s\\n' "$*" >> curl-args
 if [ "\${TEST_RECOVER:-}" = "yes" ] && [ "$(wc -l < calls)" -gt 1 ]; then
   printf '%s' '{"success":true}' > body.json
   printf 200
@@ -66,6 +67,27 @@ exit "$TEST_EXIT"
     assert.equal(fs.readFileSync(path.join(temp, 'calls'), 'utf8').trim().split('\n').length, expectedCalls, name);
     console.log(`PASS ${name}`);
   }
+  fs.writeFileSync(path.join(temp, "calls"), "");
+  fs.writeFileSync(path.join(temp, "curl-args"), "");
+  const pilotShell = shell.replace('ROUTE="discover-leads"', 'ROUTE="enrich-leads"');
+  const pilot = spawnSync("bash", ["-c", pilotShell], { cwd: temp, encoding: "utf8",
+    env: { PATH: `${temp}:${process.env.PATH}`, APP_URL: "https://example.invalid", CRON_SECRET: "test-only",
+      GITHUB_EVENT_NAME: "workflow_dispatch", BATCH_SIZE: "25", TEST_BODY: '{"success":true}', TEST_HTTP: "200", TEST_EXIT: "0" } });
+  assert.equal(pilot.status, 0, pilot.stderr);
+  const pilotArgs = fs.readFileSync(path.join(temp, "curl-args"), "utf8");
+  assert.match(pilotArgs, /-X POST/);
+  assert.match(pilotArgs, /"batchSize":25/);
+  assert.equal(fs.readFileSync(path.join(temp, "calls"), "utf8"), "call\n");
+  console.log("PASS manual 25-record enrichment uses authenticated POST");
+
+  fs.writeFileSync(path.join(temp, "calls"), "");
+  const invalidPilot = spawnSync("bash", ["-c", pilotShell], { cwd: temp, encoding: "utf8",
+    env: { PATH: `${temp}:${process.env.PATH}`, APP_URL: "https://example.invalid", CRON_SECRET: "test-only",
+      GITHUB_EVENT_NAME: "workflow_dispatch", BATCH_SIZE: "26", TEST_BODY: '{"success":true}', TEST_HTTP: "200", TEST_EXIT: "0" } });
+  assert.equal(invalidPilot.status, 1);
+  assert.match(invalidPilot.stdout, /batch_size must be between 1 and 25/);
+  assert.equal(fs.readFileSync(path.join(temp, "calls"), "utf8"), "");
+  console.log("PASS enrichment batch size is bounded before request");
 } finally {
   fs.rmSync(temp, { recursive: true, force: true });
 }
