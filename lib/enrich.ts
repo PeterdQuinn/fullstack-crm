@@ -102,7 +102,8 @@ export async function enrichLeadsBatch(batchSize = 20, deadlineMs = 75_000): Pro
       // Record the actual public source only when the address was extracted
       // from this business's declared website; a generic discovery label is
       // not sufficient basis for outbound contact.
-      if (updates.email && lead.website && !/^(public business listing,?\s*b2b outreach|b2b outreach|unknown|unverified)$/i.test(String(lead.contact_basis || "").trim())) {
+      const existingBasis = String(lead.contact_basis || "").trim();
+      if (updates.email && lead.website && existingBasis && !/^(public business listing,?\s*b2b outreach|b2b outreach|unknown|unverified)$/i.test(existingBasis)) {
         // Preserve an existing, more specific source record.
       } else if (updates.email && lead.website) {
         updates.contact_basis = `Business email published on ${lead.website}`;
@@ -115,6 +116,24 @@ export async function enrichLeadsBatch(batchSize = 20, deadlineMs = 75_000): Pro
       if (s.address && !lead.address) updates.address = s.address;
       if (s.technologies && !lead.technologies) updates.technologies = s.technologies;
 
+      const availableEmail = updates.email || lead.email;
+      const availableBasis = updates.contact_basis || lead.contact_basis;
+      let scoreAllowsOutreach = false;
+      if (lead.outreach_priority) {
+        updates.last_outreach_checked_at = new Date().toISOString();
+        if (!availableEmail) {
+          updates.last_outreach_skip_reason = "missing_email";
+        } else if (!hasVerifiedContactBasis(availableBasis)) {
+          updates.last_outreach_skip_reason = "contact_basis_unverified";
+        } else {
+          const { data: summary, error: summaryError } = await supabase.from("lead_ai_summaries")
+            .select("lead_score").eq("lead_id", lead.id).maybeSingle();
+          if (summaryError) throw summaryError;
+          scoreAllowsOutreach = !!summary && scoreAllowsSend(summary.lead_score);
+          updates.last_outreach_skip_reason = !summary ? "score_missing" : scoreAllowsOutreach ? null : "score_below_threshold";
+        }
+      }
+
       if (Object.keys(updates).length > 0) result.updated++;
       // Always bump updated_at so this lead rotates to the back of the queue,
       // even when nothing new was found (otherwise the cron re-scrapes it forever).
@@ -122,19 +141,12 @@ export async function enrichLeadsBatch(batchSize = 20, deadlineMs = 75_000): Pro
       const { error: saveError } = await supabase.from("leads").update(updates).eq("id", lead.id);
       if (saveError) throw saveError;
 
-      const availableEmail = updates.email || lead.email;
-      const availableBasis = updates.contact_basis || lead.contact_basis;
-      if (lead.outreach_priority && availableEmail && hasVerifiedContactBasis(availableBasis)) {
-        const { data: summary, error: summaryError } = await supabase.from("lead_ai_summaries")
-          .select("lead_score").eq("lead_id", lead.id).maybeSingle();
-        if (summaryError) throw summaryError;
-        if (summary && scoreAllowsSend(summary.lead_score)) {
-          const oldStatus = String(lead.status || "Needs Data");
-          const { data: restored, error: readyError } = await supabase.from("leads").update({ status: "Ready for Outreach", outreach_priority: false })
-            .eq("id", lead.id).eq("outreach_priority", true).eq("opt_out", false).eq("bounced", false).eq("complained", false).is("archived_at", null).select("id").maybeSingle();
-          if (readyError) throw readyError;
-          if (restored) await logStatusChange({ leadId: lead.id, from: oldStatus, to: "Ready for Outreach", source: "automation", reason: "Prioritized backlog contact source and email verified" });
-        }
+      if (lead.outreach_priority && scoreAllowsOutreach) {
+        const oldStatus = String(lead.status || "Needs Data");
+        const { data: restored, error: readyError } = await supabase.from("leads").update({ status: "Ready for Outreach", outreach_priority: false, last_outreach_skip_reason: null, last_outreach_checked_at: new Date().toISOString() })
+          .eq("id", lead.id).eq("outreach_priority", true).eq("opt_out", false).eq("bounced", false).eq("complained", false).is("archived_at", null).select("id").maybeSingle();
+        if (readyError) throw readyError;
+        if (restored) await logStatusChange({ leadId: lead.id, from: oldStatus, to: "Ready for Outreach", source: "automation", reason: "Prioritized backlog contact source, verified email and passing score" });
       }
 
       const socials = [
