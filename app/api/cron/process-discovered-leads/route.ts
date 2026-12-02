@@ -4,7 +4,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { scoreLead, FALLBACK_PAIN_POINT } from "@/lib/ai-scoring";
 import { FALLBACK_SCORE } from "@/lib/score-thresholds";
-import { serverAppOrigin } from "@/lib/server-app-origin";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -15,27 +14,6 @@ const supabase = createClient(
 // declaring 300 did not buy 300, it just hid the ceiling. Batch sizes below
 // are tuned to finish inside this window.
 export const maxDuration = 60;
-
-async function scrapeLeadData(lead: any, timeoutMs: number) {
-  try {
-    const res = await fetch(`${serverAppOrigin()}/api/scrape-phone`, {
-      method: "POST",
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.CRON_SECRET}` },
-      body: JSON.stringify({
-        website: lead.website || undefined,
-        business_name: lead.business_name,
-        city: lead.city || "",
-        fast: true, // static-only scrape; a headless-browser pass per lead blew the 60s cap
-      }),
-    });
-    return await res.json();
-  } catch (error) {
-    console.error(`Scrape failed for ${lead.business_name}:`, error);
-    return {};
-  }
-}
-
 
 async function handleGET(req: NextRequest) {
   // Verify cron secret (required for security)
@@ -138,7 +116,6 @@ async function handleGET(req: NextRequest) {
 
     console.log(`Processing ${newLeads.length} new leads...`);
 
-    let scraped = 0;
     let scored = 0;
     let failed = 0;
     let processed = 0;
@@ -147,25 +124,11 @@ async function handleGET(req: NextRequest) {
       if (deadlineAt - Date.now() < 5_000) break;
       processed++;
       try {
-        // Step 1: Scrape for missing data
-        if (lead.website && (!lead.email || !lead.phone || !lead.owner_name)) {
-          console.log(`Scraping ${lead.business_name}...`);
-          const scrapedData = await scrapeLeadData(lead, Math.max(1, Math.min(5_000, deadlineAt - Date.now())));
-
-          if (scrapedData.email || scrapedData.phone || scrapedData.owner) {
-            const updates: any = {};
-            if (scrapedData.email && !lead.email) updates.email = scrapedData.email;
-            if (scrapedData.phone && !lead.phone) updates.phone = scrapedData.phone;
-            if (scrapedData.owner && !lead.owner_name) updates.owner_name = scrapedData.owner;
-
-            const { error: saveError } = await supabase.from("leads").update(updates).eq("id", lead.id);
-            if (saveError) throw saveError;
-            Object.assign(lead, updates);
-            scraped++;
-          }
-        }
-
-        // Step 2: Score with AI
+        // Website enrichment has its own bounded scheduled workflow. Keeping
+        // it out of this scoring request prevents one slow business site or a
+        // nested website-scrape invocation from consuming the Vercel runtime.
+        // scoreLead reloads the current row, so it uses any enrichment already
+        // persisted by the earlier enrichment stage.
         console.log(`Scoring ${lead.business_name}...`);
         const score = await withAiBudget(Math.max(1, Math.min(20_000, deadlineAt - Date.now())), () => scoreLead({
           id: lead.id,
@@ -187,17 +150,17 @@ async function handleGET(req: NextRequest) {
       }
     }
 
-    console.log(`✅ Processing complete: Scraped ${scraped}, Scored ${scored}, Failed ${failed}`);
+    console.log(`✅ Processing complete: Scored ${scored}, Failed ${failed}`);
 
     return NextResponse.json({
       success: failed === 0,
       processed,
       deferred: newLeads.length - processed,
-      scraped,
+      scraped: 0,
       scored,
       failed,
       staleRunsMarkedFailed,
-      message: `Processed ${processed} leads: scraped ${scraped}, scored ${scored}`,
+      message: `Processed ${processed} leads: scored ${scored}`,
     });
   } catch (error) {
     console.error("Processor error:", error);
