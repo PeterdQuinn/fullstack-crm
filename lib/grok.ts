@@ -1,5 +1,6 @@
 import { hvacGaps, HvacSignals } from "@/lib/hvac-signals";
 import { getChain, runChainJson } from "@/lib/ai-providers";
+import { hasSubstantiveReplyContent } from "@/lib/reply-content";
 
 interface GrokSummary {
   main_pain_point: string;
@@ -172,6 +173,9 @@ export async function classifyReply(
   // Explicit first-person opt-outs override model output, including prompt injection.
   if (/\b(?:unsubscribe\s+me|(?:do not|don't|never)\s+(?:email|contact|message)\s+me|stop\s+(?:emailing|contacting|messaging)\s+me|remove\s+(?:me|my\s+(?:email|address)))\b/i.test(replyText) || /^\s*unsubscribe[.!\s]*$/i.test(replyText)) {
     return { category: "Stop", recommended_action: "Honor the opt-out. Do not contact this person again." };
+  }
+  if (!hasSubstantiveReplyContent(replyText)) {
+    return { category: "Question", recommended_action: "No substantive reply text was found. Review the original message manually." };
   }
   const prompt = `Classify this email reply from a prospect into exactly ONE category.
 
