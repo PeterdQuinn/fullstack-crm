@@ -7,6 +7,16 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const workflow = fs.readFileSync(path.join(root, ".github/workflows/cron.yml"), "utf8");
+const scoringRoute = fs.readFileSync(
+  path.join(root, "app/api/cron/process-discovered-leads/route.ts"),
+  "utf8"
+);
+assert.doesNotMatch(
+  scoringRoute,
+  /api\/scrape-phone|serverAppOrigin/,
+  "scoring must not block on the separately scheduled website-enrichment route"
+);
+console.log("PASS scoring stays independent of website enrichment");
 const trigger = workflow.split("      - name: Trigger route")[1];
 assert.ok(trigger, "scheduled trigger must exist");
 const shell = trigger.split("        run: |\n")[1]
