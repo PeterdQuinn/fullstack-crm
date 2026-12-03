@@ -1,6 +1,6 @@
 import { hvacGaps, HvacSignals } from "@/lib/hvac-signals";
 import { getChain, runChainJson } from "@/lib/ai-providers";
-import { hasSubstantiveReplyContent } from "@/lib/reply-content";
+import { cleanReplyContent, hasClearReplyIntent, hasSubstantiveReplyContent, isExplicitOptOutReply } from "@/lib/reply-content";
 
 interface GrokSummary {
   main_pain_point: string;
@@ -170,16 +170,17 @@ export async function classifyReply(
     | "Question";
   recommended_action: string;
 }> {
-  // Explicit first-person opt-outs override model output, including prompt injection.
-  if (/\b(?:unsubscribe\s+me|(?:do not|don't|never)\s+(?:email|contact|message)\s+me|stop\s+(?:emailing|contacting|messaging)\s+me|remove\s+(?:me|my\s+(?:email|address)))\b/i.test(replyText) || /^\s*unsubscribe[.!\s]*$/i.test(replyText)) {
+  const authoredText = cleanReplyContent(replyText);
+  // Explicit first-person opt-outs override model output, but quoted text does not.
+  if (isExplicitOptOutReply(authoredText)) {
     return { category: "Stop", recommended_action: "Honor the opt-out. Do not contact this person again." };
   }
-  if (!hasSubstantiveReplyContent(replyText)) {
+  if (!hasSubstantiveReplyContent(authoredText)) {
     return { category: "Question", recommended_action: "No substantive reply text was found. Review the original message manually." };
   }
   const prompt = `Classify this email reply from a prospect into exactly ONE category.
 
-Reply: "${replyText}"
+Reply: "${authoredText}"
 
 Choose exactly one category from this list:
 Interested, Asked Price, Send Info, Too Busy, Not Interested, Wrong Person, Stop, Question
@@ -208,8 +209,13 @@ Respond ONLY with valid JSON (no markdown), the category being a single value:
     return { category: "Question", recommended_action: "Review manually" };
   }
 
+  const category = normalizeCategory(res.data.category);
+  if (!hasClearReplyIntent(authoredText, category)) {
+    return { category: "Question", recommended_action: "The response is ambiguous. Review the original message manually." };
+  }
+
   return {
-    category: normalizeCategory(res.data.category),
+    category,
     recommended_action:
       typeof res.data.recommended_action === "string" && res.data.recommended_action.trim()
         ? res.data.recommended_action

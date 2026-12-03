@@ -11,7 +11,7 @@ execFileSync("tsc", [
   "--moduleResolution", "bundler", "--skipLibCheck",
 ], { cwd: root, stdio: "inherit" });
 
-const { cleanReplyContent, hasSubstantiveReplyContent } = await import(`file://${path.join(out, "reply-content.js")}`);
+const { cleanReplyContent, hasClearReplyIntent, hasSubstantiveReplyContent, isExplicitOptOutReply } = await import(`file://${path.join(out, "reply-content.js")}`);
 const cases = [
   {
     name: "signature-only reply is not substantive",
@@ -24,9 +24,33 @@ const cases = [
     expected: true,
   },
   {
+    name: "substantive reply survives a signature without a blank-line separator",
+    input: "Please send me pricing.\nPeter D. Quinn\nFounder & CEO\nFULL STACK SERVICES LLC\nPhone: (480) 555-0100",
+    expected: true,
+    expectedClean: "Please send me pricing.",
+  },
+  {
+    name: "inline signature tail is removed without losing the request",
+    input: "Please send pricing. — Peter D. Quinn | Founder & CEO | Full Stack Services",
+    expected: true,
+    expectedClean: "Please send pricing.",
+  },
+  {
+    name: "HTML reply preserves text and drops signature",
+    input: "<div>Could you send pricing?</div><div>Regards,<br>Peter D. Quinn<br>Founder &amp; CEO</div>",
+    expected: true,
+    expectedClean: "Could you send pricing?",
+  },
+  {
     name: "quoted pitch does not become reply content",
     input: "Could you send the details?\n\nOn Tue, owner@example.com wrote:\nInterested in our services?",
     expected: true,
+  },
+  {
+    name: "quoted unsubscribe is not treated as the sender's opt-out",
+    input: "Thanks for the note.\n\nOn Tue, owner@example.com wrote:\n> Don't email me",
+    expected: true,
+    expectedClean: "Thanks for the note.",
   },
   {
     name: "mail-client placeholder is not substantive",
@@ -43,10 +67,20 @@ const cases = [
 let failures = 0;
 for (const test of cases) {
   const actual = hasSubstantiveReplyContent(test.input);
-  if (actual === test.expected) console.log(`PASS ${test.name}`);
+  const cleaned = test.expectedClean === undefined || cleanReplyContent(test.input) === test.expectedClean;
+  if (actual === test.expected && cleaned) console.log(`PASS ${test.name}`);
   else { failures++; console.error(`FAIL ${test.name}: got ${actual}; cleaned=${JSON.stringify(cleanReplyContent(test.input))}`); }
 }
 
 if (cleanReplyContent(cases[0].input) !== "Reply") failures++;
+if (!isExplicitOptOutReply("Please don't email me again.")) failures++;
+if (isExplicitOptOutReply("Thanks.\n> Please don't email me again.")) failures++;
+if (hasClearReplyIntent("Could you resend the broken link?", "Interested")) failures++;
+if (!hasClearReplyIntent("I am interested; let's schedule a call.", "Interested")) failures++;
+if (hasClearReplyIntent("This is a question about your service.", "Interested")) failures++;
+if (hasClearReplyIntent("This is a question about your service.", "Wrong Person")) failures++;
+if (!hasClearReplyIntent("I am not the right person; contact Jordan instead.", "Wrong Person")) failures++;
+if (hasClearReplyIntent("Can you clarify what you mean?", "Too Busy")) failures++;
+if (!hasClearReplyIntent("We're too busy this month; follow up next month.", "Too Busy")) failures++;
 fs.rmSync(out, { recursive: true, force: true });
 process.exit(failures ? 1 : 0);
