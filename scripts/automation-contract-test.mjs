@@ -298,6 +298,7 @@ const readinessMigration = read("supabase/migrations/032_outreach_readiness_and_
 check("legacy outreach records are prioritized and incomplete readiness is audited", readinessMigration.includes("outreach_priority") && readinessMigration.includes("last_outreach_skip_reason") && readinessMigration.includes("Needs Data"));
 check("readiness migration writes valid audit actors", !readinessMigration.includes("'system'") && readinessMigration.includes("'automation'"));
 check("database scoring requires email, verified source and clean suppression state", readinessMigration.includes("contact_basis") && readinessMigration.includes("opt_out") && readinessMigration.includes("complained"));
+check("prospect screening migration is present and never promotes to send-ready", read("supabase/migrations/033_bounded_prospect_screening.sql").includes("screen_prospect_batch") && !read("supabase/migrations/033_bounded_prospect_screening.sql").includes("update public.leads set status"));
 check("a public-source contact basis is accepted", contactBasis.hasVerifiedContactBasis("Business email published on https://example.com"));
 check("generic B2B wording is not accepted as contact-source evidence", !contactBasis.hasVerifiedContactBasis("public business listing, B2B outreach"));
 check("website-less priority records use identity-matched existing research", read("lib/enrich.ts").includes("outreach_priority") && read("lib/enrich.ts").includes("discoverOfficialBusinessWebsite"));
@@ -415,7 +416,7 @@ check("completed onboarding excluded from pending queue", stats.onboarding === 2
 const vercel = JSON.parse(read("vercel.json"));
 const workflow = read(".github/workflows/cron.yml");
 check("Vercel-native crons disabled", !Object.hasOwn(vercel, "crons"));
-for (const route of ["discover-leads", "enrich-leads", "research-leads", "process-discovered-leads", "automation",
+for (const route of ["discover-leads", "screen-prospects", "enrich-leads", "research-leads", "process-discovered-leads", "automation",
   "process-followups", "poll-replies", "daily-digest", "insurance-pipeline"]) {
   check(`GitHub schedule maps: ${route}`, workflow.includes(`routes=${route}`));
 }
@@ -427,7 +428,7 @@ check("daily discovery and three daily send passes", workflow.includes('cron: "0
 // lib/automation-schedule.ts mirrors cron.yml because YAML cannot be imported.
 const scheduleLib = read("lib/automation-schedule.ts");
 for (const [stage, cron] of [
-  ["discover-leads", '"0 13 * * *"'], ["enrich-leads", '"0 14,17,20 * * *"'],
+  ["discover-leads", '"0 13 * * *"'], ["screen-prospects", '"30 13 * * *"'], ["enrich-leads", '"0 14,17,20 * * *"'],
   ["research-leads", '"45 14,17,20 * * *"'], ["process-discovered-leads", '"0 15,18,21 * * *"'],
   ["automation", '"0 16,19,22 * * *"'], ["daily-digest", '"0 1 * * *"'],
   ["insurance-pipeline", '"15 14,20 * * *"'],

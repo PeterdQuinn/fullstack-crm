@@ -67,6 +67,21 @@ ones.
 
 `lib/discovery-pipeline.ts` · `lib/discovery-sources.ts` · `lib/discovery-clean.ts` · `lib/targeting.ts`
 
+### 1a. Deterministic screen — `cron/screen-prospects`, daily at 06:30 Phoenix
+The existing CRM records are triaged in bounded batches of up to 1,000 using
+business identity, email syntax, suppression state, duplicate-mailbox detection,
+industry and location. Arizona target industries are considered first. The
+screening result is stored as a persistent per-lead checkpoint and surfaced in
+`automation_runs` and the daily owner digest. Unchanged records are not rescanned.
+
+This is a research queue, **not** a sales qualification or send authorization.
+It never changes a lead's status, creates AI scores, sends an email or publishes
+content. Contact-source evidence, a specific business need, a relevant service
+fit and the existing approval gates remain required before outreach.
+
+`supabase/migrations/033_bounded_prospect_screening.sql` ·
+`app/api/cron/screen-prospects/` · `lib/automation-schedule.ts`
+
 ### 2. Enrich — `cron/enrich-leads`, 3×/day
 
 **This stage is the constraint on the whole system.** Measured 2026-09-12: 169
@@ -321,7 +336,7 @@ disagree.
 
 ## Automation schedule
 
-Ten cron endpoints, each guarded by `CRON_SECRET` on every verb — middleware
+Eleven cron endpoints, each guarded by `CRON_SECRET` on every verb — middleware
 deliberately exempts `/api/cron`, so an unguarded verb would be world-callable.
 
 Phoenix is UTC-7 year round. `lib/automation-schedule.ts` mirrors the workflow
@@ -330,6 +345,7 @@ so the UI can say when a stage next runs; a contract test asserts the two agree.
 | UTC | Phoenix | Stage |
 |---|---|---|
 | 13:00 | 06:00 | `discover-leads` |
+| 13:30 | 06:30 | `screen-prospects` (≤1,000 changed rows, database-only) |
 | 14:00, 17:00, 20:00 | 07:00, 10:00, 13:00 | `enrich-leads` |
 | 14:45, 17:45, 20:45 | 07:45, 10:45, 13:45 | `research-leads` |
 | 15:00, 18:00, 21:00 | 08:00, 11:00, 14:00 | `process-discovered-leads` |
