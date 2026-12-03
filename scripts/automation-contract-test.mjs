@@ -383,10 +383,13 @@ check("a missing Firecrawl key fails the run loudly",
   read("lib/lead-research.ts").includes("no internet evidence can be gathered"));
 check("research can qualify prospects before contact data exists",
   !read("lib/lead-research.ts").includes('.not("email", "is", null)') &&
-  read("lib/lead-research.ts").includes("RESEARCHABLE"));
+  read("supabase/migrations/033_bounded_prospect_screening.sql").includes("when c.target_market and c.arizona then 'arizona_target_research'") &&
+  read("supabase/migrations/033_bounded_prospect_screening.sql").includes("nullif(btrim(l.email), '') is null"));
 check("scheduled research prioritizes target trades and deduplicates businesses",
   read("lib/lead-research.ts").includes("dedupeResearchCandidates") &&
-  read("lib/lead-research.ts").includes("hvac|heating|cooling|air conditioning|roof|floor|insurance"));
+  read("lib/lead-research.ts").includes('rpc("claim_prospect_research_batch"') &&
+  read("lib/lead-research.ts").includes("Math.floor(deadlineMs / PER_LEAD_TIMEOUT_MS)") &&
+  read("supabase/migrations/033_bounded_prospect_screening.sql").includes("q.disposition = 'arizona_target_research'"));
 check("scheduled research saves identity, sources, hypotheses, service fit and next action",
   read("lib/lead-research.ts").includes("buildOperationalResearchFacts") &&
   read("lib/lead-research.ts").includes('from("lead_research_facts").upsert') &&
@@ -396,8 +399,8 @@ check("public workflow hypotheses are explicitly unverified and do not unlock au
   read("lib/lead-research.ts").includes("Public evidence does not establish that the business has a problem") &&
   read("lib/acquisition-qualification.ts").includes('observation.evidence_type === "verified"'));
 check("empty research is retried sooner than sourced results",
-  read("lib/lead-research.ts").includes("EMPTY_RESEARCH_RETRY_DAYS = 7") &&
-  read("lib/lead-research.ts").includes("No specific public operational signal"));
+  read("supabase/migrations/033_bounded_prospect_screening.sql").includes("then interval '7 days' else interval '30 days'") &&
+  read("supabase/migrations/033_bounded_prospect_screening.sql").includes("No specific public operational signal"));
 check("business-owned websites are researched even when search snippets omit identity",
   read("lib/internet-intelligence.ts").includes("Always include the business's declared website") &&
   read("lib/internet-intelligence.ts").includes("customer portal OR dispatch"));

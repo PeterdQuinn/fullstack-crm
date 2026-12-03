@@ -15,6 +15,9 @@ assert.match(migration, /duplicate_mailbox/, "shared mailboxes must be held for 
 assert.match(migration, /other\.tenant_id = l\.tenant_id/, "mailbox deduplication must not cross tenant boundaries");
 assert.match(migration, /coalesce\(c\.opt_out, false\).*coalesce\(c\.complained, false\)/s, "suppression flags must remain a hard exclusion");
 assert.match(migration, /outreachAuthorized', false/, "screening must not authorize outreach");
+assert.match(migration, /select coalesce\(sum\(n\), 0\)::integer/, "processed must sum disposition counts rather than count disposition groups");
+assert.match(migration, /claim_prospect_research_batch/, "screened candidates must enter the existing research worker queue");
+assert.match(migration, /for update of q skip locked/, "research claims must prevent duplicate concurrent work");
 assert.doesNotMatch(migration, /update\s+public\.leads\s+set\s+status/i, "screening must not promote leads into a sendable state");
 assert.match(route, /PROSPECT_SCREEN_BATCH_SIZE/, "batch size must be configurable");
 assert.match(route, /Math\.min\(Math\.floor\(configured\), 1000\)/, "route must enforce the same batch ceiling");
@@ -22,4 +25,7 @@ assert.match(route, /withAutomationRun\("screen-prospects"/, "execution must use
 assert.match(workflow, /30 13 \* \* \*/, "screening must have a daily 06:30 Arizona cloud schedule");
 assert.match(workflow, /routes=screen-prospects/, "scheduled trigger must dispatch the screening route");
 assert.match(digest, /prospectsQueuedForResearch/, "daily executive digest must report screened and research-queue counts");
+const research = fs.readFileSync("lib/lead-research.ts", "utf8");
+assert.match(research, /rpc\("claim_prospect_research_batch"/, "existing research worker must consume the persistent screening queue");
+assert.match(research, /rpc\("finish_prospect_research"/, "research outcomes must persist as queue checkpoints");
 console.log("PASS bounded prospect-screening safety, checkpoint, auth and scheduler contracts");
