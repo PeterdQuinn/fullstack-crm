@@ -12,6 +12,8 @@
 // cron can run unattended. The app registration needs Mail.Read and
 // Mail.ReadWrite application permissions with admin consent.
 
+import { cleanReplyContent } from "./reply-content";
+
 const GRAPH = "https://graph.microsoft.com/v1.0";
 
 export type GraphMessage = {
@@ -107,7 +109,7 @@ export async function markRead(messageId: string): Promise<void> {
  */
 export function replyText(m: GraphMessage): string {
   const raw = m.body?.contentType === "html" ? stripHtml(m.body?.content || "") : m.body?.content || m.bodyPreview || "";
-  return stripQuotedHistory(raw).trim().slice(0, 4000);
+  return cleanReplyContent(stripQuotedHistory(raw)).slice(0, 4000);
 }
 
 function stripHtml(html: string): string {

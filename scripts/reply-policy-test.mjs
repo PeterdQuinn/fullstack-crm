@@ -8,7 +8,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const out = path.join(root, ".reply-policy-build");
 fs.rmSync(out, { recursive: true, force: true });
 
-execFileSync("npx", ["tsc", "lib/reply-policy.ts", "--outDir", out,
+execFileSync("tsc", ["lib/reply-policy.ts", "--outDir", out,
   "--module", "esnext", "--target", "es2022", "--moduleResolution", "bundler",
   "--skipLibCheck"], { cwd: root, stdio: "inherit" });
 
