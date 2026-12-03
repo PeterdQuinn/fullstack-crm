@@ -78,6 +78,10 @@ export function isExplicitOptOutReply(input: string): boolean {
 /** Keep model guesses from triggering sales actions without clear words from the sender. */
 export function hasClearReplyIntent(input: string, category: string): boolean {
   const content = cleanReplyContent(input).toLowerCase();
+  const explicitNegative = /\b(?:not interested|no thanks|no thank you|not a fit|not for us|not looking|no need|don't want|do not want|don't send|do not send|please stop|not asking|not looking for)\b/i.test(content);
+  // A model's positive label must never override an explicit rejection. Mixed
+  // responses go to manual review rather than triggering a booking/info email.
+  if (explicitNegative && ["Interested", "Asked Price", "Send Info"].includes(category)) return false;
   const phrases: Record<string, RegExp> = {
     Interested: /\b(?:interested|sounds good|let'?s talk|schedule (?:a )?(?:call|meeting)|book (?:a )?(?:call|meeting)|call me|meet with me|yes[,! ]+(?:i'?m|we'?re) interested)\b/i,
     "Asked Price": /\b(?:price|pricing|cost|how much|quote|estimate|budget)\b/i,

@@ -78,6 +78,10 @@ if (isExplicitOptOutReply("Thanks.\n> Please don't email me again.")) failures++
 if (hasClearReplyIntent("Could you resend the broken link?", "Interested")) failures++;
 if (!hasClearReplyIntent("I am interested; let's schedule a call.", "Interested")) failures++;
 if (hasClearReplyIntent("This is a question about your service.", "Interested")) failures++;
+if (hasClearReplyIntent("I'm not interested in your offer.", "Interested")) failures++;
+if (hasClearReplyIntent("No thanks, I don't want pricing.", "Asked Price")) failures++;
+if (hasClearReplyIntent("Please do not send me more information.", "Send Info")) failures++;
+if (hasClearReplyIntent("I'm not interested in a call, but send pricing.", "Asked Price")) failures++;
 if (hasClearReplyIntent("This is a question about your service.", "Wrong Person")) failures++;
 if (!hasClearReplyIntent("I am not the right person; contact Jordan instead.", "Wrong Person")) failures++;
 if (hasClearReplyIntent("Can you clarify what you mean?", "Too Busy")) failures++;
