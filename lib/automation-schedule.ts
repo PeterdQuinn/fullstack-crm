@@ -19,6 +19,8 @@ export interface StageSchedule {
 export const STAGE_SCHEDULE: StageSchedule[] = [
   { stage: "discover-leads", label: "Discovery", minute: 0, hours: [13],
     description: "Finds new businesses" },
+  { stage: "screen-prospects", label: "Prospect screening", minute: 30, hours: [13],
+    description: "Deterministically triages up to 1,000 changed CRM records for evidence research; never sends" },
   { stage: "enrich-leads", label: "Enrichment", minute: 0, hours: [14, 17, 20],
     description: "Scrapes sites for an email address" },
   { stage: "research-leads", label: "Research", minute: 45, hours: [14, 17, 20],

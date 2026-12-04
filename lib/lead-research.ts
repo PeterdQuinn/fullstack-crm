@@ -14,13 +14,6 @@ import { researchInternetPresence, isFirecrawlConfigured, type InternetObservati
 
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
 
-// Evidence goes stale; re-research a lead only after this long.
-const RESEARCH_TTL_DAYS = 30;
-const EMPTY_RESEARCH_RETRY_DAYS = 7;
-// Public research can establish fit before contact data exists. Email consent
-// and deliverability are evaluated later by the outreach pipeline.
-const RESEARCHABLE = ["New", "Scored", "Ready for Outreach", "Follow-Up Scheduled"];
-
 export type ResearchResult = {
   processed: number;
   researched: number;
@@ -142,44 +135,46 @@ export async function researchLeadsBatch(batchSize = 2, deadlineMs = 45_000, for
     return result;
   }
 
-  const candidateQuery = () => supabase
-    .from("leads")
-    .select("id, business_name, website, city, state, industry, niche, updated_at, phone, address, owner_name, technologies, google_rating, google_review_count, lead_internet_intelligence(researched_at,summary)")
-    .eq("opt_out", false).eq("bounced", false).eq("complained", false)
-    .neq("status", "Do Not Contact")
-    .in("status", RESEARCHABLE)
-    .is("archived_at", null)
-    .order("updated_at", { ascending: true });
-  const marketTerms = ["hvac", "heating", "cooling", "air conditioning", "roof", "floor", "insurance"];
-  const marketFilter = marketTerms.flatMap(term => [
-    `industry.ilike.%${term}%`, `niche.ilike.%${term}%`,
-  ]).join(",");
-  const [priorityResult, generalResult] = await Promise.all([
-    candidateQuery().or(marketFilter).limit(500),
-    candidateQuery().limit(500),
-  ]);
-  if (priorityResult.error || generalResult.error) {
-    result.errors.push(`Cannot read research candidates: ${priorityResult.error?.message || generalResult.error?.message}`);
+  // The screening RPC is the persistent queue and is the only entry point to
+  // this bounded, provider-backed stage. It applies row locks so simultaneous
+  // scheduled/manual runs cannot spend research credits on the same business.
+  // Claim only what this invocation can start before its cutoff. A broader
+  // claim would strand unstarted rows as `running` until stale-claim recovery.
+  const claimLimit = Math.min(batchSize, Math.max(1, Math.floor(deadlineMs / PER_LEAD_TIMEOUT_MS)));
+  const { data: claims, error: claimError } = await supabase.rpc("claim_prospect_research_batch", {
+    p_limit: claimLimit,
+    p_force_refresh: forceRefresh,
+  });
+  if (claimError) {
+    result.errors.push(`Cannot claim screened research candidates: ${claimError.message}`);
     return result;
   }
+  const claimedIds = (claims || []).map((claim: any) => typeof claim === "string" ? claim : claim.lead_id).filter(Boolean);
+  if (!claimedIds.length) return result;
 
-  const stale = Date.now() - RESEARCH_TTL_DAYS * 86_400_000;
-  const priority = (value: unknown) => /hvac|heating|cooling|air conditioning|roof|floor|insurance/i.test(String(value || ""));
-  const mergedCandidates = [...new Map([...(priorityResult.data || []), ...(generalResult.data || [])].map((lead: any) => [lead.id, lead])).values()];
-  const orderedCandidates = dedupeResearchCandidates(mergedCandidates.sort((a: any, b: any) => {
-    const aPriority = priority(`${a.industry || ""} ${a.niche || ""}`) ? 1 : 0;
-    const bPriority = priority(`${b.industry || ""} ${b.niche || ""}`) ? 1 : 0;
-    return bPriority - aPriority || String(a.updated_at || "").localeCompare(String(b.updated_at || ""));
-  }));
-  const due = orderedCandidates.filter((lead: any) => {
-    if (forceRefresh) return true;
-    const last = lead.lead_internet_intelligence?.[0]?.researched_at || lead.lead_internet_intelligence?.researched_at;
-    if (!last) return true;
-    const researchAge = Date.now() - Date.parse(last);
-    const summary = lead.lead_internet_intelligence?.[0]?.summary || lead.lead_internet_intelligence?.summary || "";
-    const retryDays = String(summary).startsWith("No specific public operational signal") ? EMPTY_RESEARCH_RETRY_DAYS : RESEARCH_TTL_DAYS;
-    return researchAge > retryDays * 86_400_000;
-  }).slice(0, batchSize);
+  const { data: candidateRows, error: candidateError } = await supabase
+    .from("leads")
+    .select("id, business_name, website, city, state, industry, niche, updated_at, phone, address, owner_name, technologies, google_rating, google_review_count, lead_internet_intelligence(researched_at,summary)")
+    .in("id", claimedIds)
+    .eq("opt_out", false).eq("bounced", false).eq("complained", false)
+    .neq("status", "Do Not Contact")
+    .is("archived_at", null);
+  if (candidateError) {
+    await Promise.all(claimedIds.map((leadId: string) => supabase.rpc("finish_prospect_research", { p_lead_id: leadId, p_outcome: "failed" })));
+    result.errors.push(`Cannot load claimed research candidates: ${candidateError.message}`);
+    return result;
+  }
+  const candidateById = new Map((candidateRows || []).map((lead: any) => [lead.id, lead]));
+  const claimedLeads = claimedIds.map((id: string) => candidateById.get(id)).filter(Boolean) as any[];
+  const due = dedupeResearchCandidates(claimedLeads);
+  const researchedLeadIds = new Set(due.map((lead: any) => lead.id));
+  const duplicateBusinessIds = claimedLeads.filter((lead: any) => !researchedLeadIds.has(lead.id)).map((lead: any) => lead.id);
+  await Promise.all(duplicateBusinessIds.map((leadId: string) => supabase.rpc("finish_prospect_research", {
+    p_lead_id: leadId, p_outcome: "duplicate_business",
+  })));
+  const missingClaims = claimedIds.filter((id: string) => !candidateById.has(id));
+  await Promise.all(missingClaims.map((leadId: string) => supabase.rpc("finish_prospect_research", { p_lead_id: leadId, p_outcome: "failed" })));
+  if (missingClaims.length) result.errors.push(`${missingClaims.length} claimed leads changed eligibility before research`);
 
   for (const lead of due) {
     if (Date.now() - startedAt > deadlineMs) break;
@@ -224,9 +219,18 @@ export async function researchLeadsBatch(batchSize = 2, deadlineMs = 45_000, for
       });
       if (intelligenceError) throw new Error(`Research summary was not saved: ${intelligenceError.message}`);
 
+      const { data: finished, error: finishError } = await supabase.rpc("finish_prospect_research", {
+        p_lead_id: lead.id, p_outcome: "completed",
+      });
+      if (finishError || finished !== true) throw new Error(`Could not persist research completion${finishError ? `: ${finishError.message}` : ""}`);
+
       result.creditsUsed += internet.creditsUsed;
       result.researched++;
     } catch (err) {
+      const { error: finishError } = await supabase.rpc("finish_prospect_research", {
+        p_lead_id: lead.id, p_outcome: "failed",
+      });
+      if (finishError) result.errors.push(`Could not persist failed research checkpoint for ${lead.business_name}`);
       result.errors.push(`${lead.business_name}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }

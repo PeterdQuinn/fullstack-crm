@@ -122,6 +122,12 @@ export async function POST(req: NextRequest) {
     // A run left "running" past the longest route budget died mid-execution.
     const stalledRuns = (runRows || []).filter((r: any) =>
       r.status === "running" && Date.parse(r.started_at) < Date.now() - 300_000);
+    const screeningRuns = (runRows || []).filter((r: any) =>
+      r.stage === "screen-prospects" && r.status === "completed");
+    const prospectsScreened = screeningRuns.reduce((sum: number, r: any) =>
+      sum + (Number(r.result?.processed) || 0), 0);
+    const prospectsQueuedForResearch = screeningRuns.reduce((sum: number, r: any) =>
+      sum + (Number(r.result?.researchCandidateCount) || 0), 0);
     const failuresByStage = [...failedRuns, ...stalledRuns].reduce((acc: Record<string, number>, r: any) => {
       acc[r.stage] = (acc[r.stage] || 0) + 1; return acc;
     }, {});
@@ -135,7 +141,7 @@ export async function POST(req: NextRequest) {
     const dateLabel = end.toISOString().split("T")[0];
 
     const activity =
-      newLeads + leadsScored + emailsSent + opened + clicked + bounced + complained + replies + meetings + suppressed;
+      newLeads + leadsScored + prospectsScreened + emailsSent + opened + clicked + bounced + complained + replies + meetings + suppressed;
     const quiet = activity === 0;
 
     const html = buildHtml({
@@ -145,6 +151,8 @@ export async function POST(req: NextRequest) {
       quiet,
       newLeads,
       leadsScored,
+      prospectsScreened,
+      prospectsQueuedForResearch,
       emailsSent,
       email1,
       email2,
@@ -200,6 +208,8 @@ export async function POST(req: NextRequest) {
       metrics: {
         newLeads,
         leadsScored,
+        prospectsScreened,
+        prospectsQueuedForResearch,
         emailsSent,
         emailBreakdown: { email1, email2, email3 },
         opened,
@@ -231,6 +241,8 @@ function buildHtml(d: {
   quiet: boolean;
   newLeads: number;
   leadsScored: number;
+  prospectsScreened: number;
+  prospectsQueuedForResearch: number;
   emailsSent: number;
   email1: number;
   email2: number;
@@ -286,7 +298,7 @@ function buildHtml(d: {
     <p style="margin:0;color:#999;font-size:13px;">${d.dateLabel} · last 24 hours</p>
     ${healthBanner}
     ${quietBanner}
-    ${section("Pipeline", row("New leads discovered", d.newLeads) + row("Leads scored", d.leadsScored))}
+    ${section("Pipeline", row("New leads discovered", d.newLeads) + row("Records screened", d.prospectsScreened) + row("Queued for evidence research", d.prospectsQueuedForResearch) + row("Leads scored", d.leadsScored))}
     ${section(
       "Outreach",
       row(`Emails sent (cap ${d.dailyCap}/day)`, d.emailsSent) +

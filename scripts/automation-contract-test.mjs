@@ -298,6 +298,7 @@ const readinessMigration = read("supabase/migrations/032_outreach_readiness_and_
 check("legacy outreach records are prioritized and incomplete readiness is audited", readinessMigration.includes("outreach_priority") && readinessMigration.includes("last_outreach_skip_reason") && readinessMigration.includes("Needs Data"));
 check("readiness migration writes valid audit actors", !readinessMigration.includes("'system'") && readinessMigration.includes("'automation'"));
 check("database scoring requires email, verified source and clean suppression state", readinessMigration.includes("contact_basis") && readinessMigration.includes("opt_out") && readinessMigration.includes("complained"));
+check("prospect screening migration is present and never promotes to send-ready", read("supabase/migrations/033_bounded_prospect_screening.sql").includes("screen_prospect_batch") && !read("supabase/migrations/033_bounded_prospect_screening.sql").includes("update public.leads set status"));
 check("a public-source contact basis is accepted", contactBasis.hasVerifiedContactBasis("Business email published on https://example.com"));
 check("generic B2B wording is not accepted as contact-source evidence", !contactBasis.hasVerifiedContactBasis("public business listing, B2B outreach"));
 check("website-less priority records use identity-matched existing research", read("lib/enrich.ts").includes("outreach_priority") && read("lib/enrich.ts").includes("discoverOfficialBusinessWebsite"));
@@ -382,10 +383,13 @@ check("a missing Firecrawl key fails the run loudly",
   read("lib/lead-research.ts").includes("no internet evidence can be gathered"));
 check("research can qualify prospects before contact data exists",
   !read("lib/lead-research.ts").includes('.not("email", "is", null)') &&
-  read("lib/lead-research.ts").includes("RESEARCHABLE"));
+  read("supabase/migrations/033_bounded_prospect_screening.sql").includes("when c.target_market and c.arizona then 'arizona_target_research'") &&
+  read("supabase/migrations/033_bounded_prospect_screening.sql").includes("nullif(btrim(l.email), '') is null"));
 check("scheduled research prioritizes target trades and deduplicates businesses",
   read("lib/lead-research.ts").includes("dedupeResearchCandidates") &&
-  read("lib/lead-research.ts").includes("hvac|heating|cooling|air conditioning|roof|floor|insurance"));
+  read("lib/lead-research.ts").includes('rpc("claim_prospect_research_batch"') &&
+  read("lib/lead-research.ts").includes("Math.floor(deadlineMs / PER_LEAD_TIMEOUT_MS)") &&
+  read("supabase/migrations/033_bounded_prospect_screening.sql").includes("q.disposition = 'arizona_target_research'"));
 check("scheduled research saves identity, sources, hypotheses, service fit and next action",
   read("lib/lead-research.ts").includes("buildOperationalResearchFacts") &&
   read("lib/lead-research.ts").includes('from("lead_research_facts").upsert') &&
@@ -395,8 +399,8 @@ check("public workflow hypotheses are explicitly unverified and do not unlock au
   read("lib/lead-research.ts").includes("Public evidence does not establish that the business has a problem") &&
   read("lib/acquisition-qualification.ts").includes('observation.evidence_type === "verified"'));
 check("empty research is retried sooner than sourced results",
-  read("lib/lead-research.ts").includes("EMPTY_RESEARCH_RETRY_DAYS = 7") &&
-  read("lib/lead-research.ts").includes("No specific public operational signal"));
+  read("supabase/migrations/033_bounded_prospect_screening.sql").includes("then interval '7 days' else interval '30 days'") &&
+  read("supabase/migrations/033_bounded_prospect_screening.sql").includes("No specific public operational signal"));
 check("business-owned websites are researched even when search snippets omit identity",
   read("lib/internet-intelligence.ts").includes("Always include the business's declared website") &&
   read("lib/internet-intelligence.ts").includes("customer portal OR dispatch"));
@@ -415,7 +419,7 @@ check("completed onboarding excluded from pending queue", stats.onboarding === 2
 const vercel = JSON.parse(read("vercel.json"));
 const workflow = read(".github/workflows/cron.yml");
 check("Vercel-native crons disabled", !Object.hasOwn(vercel, "crons"));
-for (const route of ["discover-leads", "enrich-leads", "research-leads", "process-discovered-leads", "automation",
+for (const route of ["discover-leads", "screen-prospects", "enrich-leads", "research-leads", "process-discovered-leads", "automation",
   "process-followups", "poll-replies", "daily-digest", "insurance-pipeline"]) {
   check(`GitHub schedule maps: ${route}`, workflow.includes(`routes=${route}`));
 }
@@ -427,7 +431,7 @@ check("daily discovery and three daily send passes", workflow.includes('cron: "0
 // lib/automation-schedule.ts mirrors cron.yml because YAML cannot be imported.
 const scheduleLib = read("lib/automation-schedule.ts");
 for (const [stage, cron] of [
-  ["discover-leads", '"0 13 * * *"'], ["enrich-leads", '"0 14,17,20 * * *"'],
+  ["discover-leads", '"0 13 * * *"'], ["screen-prospects", '"30 13 * * *"'], ["enrich-leads", '"0 14,17,20 * * *"'],
   ["research-leads", '"45 14,17,20 * * *"'], ["process-discovered-leads", '"0 15,18,21 * * *"'],
   ["automation", '"0 16,19,22 * * *"'], ["daily-digest", '"0 1 * * *"'],
   ["insurance-pipeline", '"15 14,20 * * *"'],
