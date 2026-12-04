@@ -17,6 +17,7 @@ interface Summary {
   updated_at?: string;
 }
 interface Source { label: string; url: string; }
+type ResearchQuality = "complete" | "partial" | "no_evidence";
 interface ResearchFact {
   field_name: string; label: string; value?: string | null;
   certainty: "verified" | "single_source" | "ai_inference" | "not_found";
@@ -30,6 +31,7 @@ interface Lead {
   short_description?: string; technologies?: string; current_software?: string;
   monthly_spend_estimate?: string; google_rating?: number; google_review_count?: number;
   ai_summary?: Summary | null; sources: Source[]; research_facts: ResearchFact[];
+  research_quality?: ResearchQuality; research_warning?: string | null;
   evidence_storage_ready?: boolean;
 }
 type Tab = "facts" | "weaknesses" | "sources";
@@ -81,7 +83,7 @@ export default function ResearchCenterPage() {
       const response = await fetch("/api/crm/research-center", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ leadId: selected.id, action, researchReviewed }) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Research action failed");
-      setNotice(action === "research" ? `AI research completed for ${selected.business_name}` : `${selected.business_name} moved successfully`);
+      setNotice(action === "research" ? `Research run finished for ${selected.business_name}; persisted result: ${data.researchQuality || "unverified"}.` : `${selected.business_name} moved successfully`);
       if (data.warning) setError(data.warning);
       if (walkthrough && action === "research") setWalkStep(4);
       setSelectedId(action === "research" ? selected.id : null);

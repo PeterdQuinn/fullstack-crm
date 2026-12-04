@@ -90,19 +90,25 @@ const contactBasis = await import(`file://${path.join(out, "contact-basis.js")}`
 const serverAppOrigin = await import(`file://${path.join(out, "server-app-origin.js")}`);
 
 const originalFetch = globalThis.fetch;
-const originalResearchKey = process.env.FIRE_CRAWL_API_KEY;
+const firecrawlEnvNames = ["FIRECRAWL_API_KEY", "FIRE_CRAWL_API_KEY", "FIRECRAWL_API_KEYS", "FIRECRAWL_KEY"];
+const originalFirecrawlEnv = Object.fromEntries(firecrawlEnvNames.map(name => [name, process.env[name]]));
+for (const name of firecrawlEnvNames) delete process.env[name];
 process.env.FIRE_CRAWL_API_KEY = "synthetic-invalid-provider-key";
-globalThis.fetch = async () => ({ ok: false, status: 401, json: async () => ({ error: "unauthorized" }) });
-let rejectedInvalidResearchCredential = false;
+let providerCalls = 0;
+globalThis.fetch = async () => { providerCalls++; return { ok: false, status: 401, json: async () => ({ error: "unauthorized" }) }; };
+let invalidResearchFallback = null;
+let invalidResearchRepeatDidNotCallProvider = false;
 try {
-  await internetIntelligence.researchInternetPresence({ business_name: "Synthetic HVAC", city: "Phoenix", state: "AZ" });
-} catch (error) {
-  rejectedInvalidResearchCredential = String(error).includes("All 4 Firecrawl searches failed")
-    && String(error).includes("401");
+  invalidResearchFallback = await internetIntelligence.researchInternetPresence({ business_name: "Synthetic HVAC", city: "Phoenix", state: "AZ" });
+  const firstCallCount = providerCalls;
+  const repeated = await internetIntelligence.researchInternetPresence({ business_name: "Synthetic HVAC", city: "Phoenix", state: "AZ" });
+  invalidResearchRepeatDidNotCallProvider = providerCalls === firstCallCount && repeated.provider === "deterministic";
 } finally {
   globalThis.fetch = originalFetch;
-  if (originalResearchKey === undefined) delete process.env.FIRE_CRAWL_API_KEY;
-  else process.env.FIRE_CRAWL_API_KEY = originalResearchKey;
+  for (const name of firecrawlEnvNames) {
+    if (originalFirecrawlEnv[name] === undefined) delete process.env[name];
+    else process.env[name] = originalFirecrawlEnv[name];
+  }
 }
 
 let passed = 0;
@@ -160,7 +166,12 @@ const evidenceFacts = researchEvidence.buildResearchFacts({ address: "Mesa, AZ",
 check("research address removes duplicate city values", researchEvidence.cleanResearchAddress({ address: "Mesa, AZ", city: "Mesa", state: "AZ" }) === "Mesa, AZ");
 check("website technology is not labeled operating software", evidenceFacts.find(f => f.field_name === "website_technologies")?.label === "Website technology" && evidenceFacts.find(f => f.field_name === "current_software")?.certainty === "not_found");
 check("single source research is not labeled verified", evidenceFacts.find(f => f.field_name === "industry")?.certainty === "single_source");
-check("provider authentication failure cannot be recorded as successful empty research", rejectedInvalidResearchCredential);
+check("invalid Firecrawl credentials fall back without inventing evidence", invalidResearchFallback?.provider === "deterministic"
+  && !invalidResearchFallback.observations.some(item => item.signal === internetIntelligence.OUTREACH_FACT_SIGNAL)
+  && Boolean(invalidResearchFallback.warning?.includes("Firecrawl")));
+check("Firecrawl auth failure opens cooldown rather than repeating provider requests", invalidResearchRepeatDidNotCallProvider);
+check("direct website research rejects private and reserved IPv4 ranges", ["127.0.0.1", "10.1.2.3", "192.168.1.1", "169.254.2.3", "224.0.0.1"].every(ip => !internetIntelligence.isPublicIpv4(ip))
+  && internetIntelligence.isPublicIpv4("8.8.8.8"));
 const internetScores = internetIntelligence.scoreInternetIntelligence([
   { category: "hiring", signal: "Now hiring technicians", value: "Three openings", sourceLabel: "Careers", sourceUrl: "https://example.com/careers", observedAt: new Date().toISOString(), confidence: "high", growthDirection: 1 },
   { category: "expansion", signal: "New location", value: "Opened a second branch", sourceLabel: "News", sourceUrl: "https://example.com/news", observedAt: new Date().toISOString(), confidence: "medium", growthDirection: 1 },
@@ -398,9 +409,9 @@ check("internet research runs on a schedule, not only by hand",
 check("automated research saves observations and intelligence",
   read("lib/lead-research.ts").includes('from("lead_internet_observations").insert') &&
   read("lib/lead-research.ts").includes('from("lead_internet_intelligence").upsert'));
-check("a missing Firecrawl key fails the run loudly",
-  read("lib/lead-research.ts").includes("isFirecrawlConfigured()") &&
-  read("lib/lead-research.ts").includes("no internet evidence can be gathered"));
+check("research worker reaches the website fallback without Firecrawl credentials",
+  !read("lib/lead-research.ts").includes("isFirecrawlConfigured()") &&
+  read("lib/internet-intelligence.ts").includes("directCompanyWebsiteResearch"));
 check("research can qualify prospects before contact data exists",
   !read("lib/lead-research.ts").includes('.not("email", "is", null)') &&
   read("supabase/migrations/033_bounded_prospect_screening.sql").includes("when c.target_market and c.arizona then 'arizona_target_research'") &&
@@ -419,6 +430,13 @@ check("scheduled research saves identity, sources, hypotheses, service fit and n
   read("lib/lead-research.ts").includes('from("lead_research_facts").upsert') &&
   read("lib/lead-research.ts").includes("scheduled_recommended_next_action") &&
   read("lib/lead-research.ts").includes("scheduled_relevant_service"));
+check("research evidence quality is distinct from queue execution completion",
+  read("supabase/migrations/034_research_quality.sql").includes("research_quality in ('complete', 'partial', 'no_evidence')") &&
+  read("lib/lead-research.ts").includes("classifyResearchQuality") &&
+  read("lib/lead-research.ts").includes("partial: number") &&
+  read("lib/lead-research.ts").includes("noEvidence: number") &&
+  read("lib/lead-research.ts").includes("research_warning: researchQualityWarning") &&
+  read("app/api/crm/research-center/route.ts").includes("research_quality: intelligence?.research_quality"));
 check("public workflow hypotheses are explicitly unverified and do not unlock automatic claims",
   read("lib/lead-research.ts").includes("Public evidence does not establish that the business has a problem") &&
   read("lib/acquisition-qualification.ts").includes('observation.evidence_type === "verified"'));
@@ -428,9 +446,10 @@ check("empty research is retried sooner than sourced results",
 check("business-owned websites are researched even when search snippets omit identity",
   read("lib/internet-intelligence.ts").includes("Always include the business's declared website") &&
   read("lib/internet-intelligence.ts").includes("customer portal OR dispatch"));
-check("provider-wide research failures remain retryable errors instead of false zero-signal success",
+check("provider-wide failures fall back to direct research and stop spending repeated auth attempts",
   read("lib/internet-intelligence.ts").includes("successfulSearches === 0") &&
-  read("lib/internet-intelligence.ts").includes("All ${queries.length} Firecrawl searches failed"));
+  read("lib/internet-intelligence.ts").includes("Firecrawl search was unavailable") &&
+  read("lib/internet-intelligence.ts").includes("firecrawlCooldownUntil"));
 check("Firecrawl supports deployment and key rotation env names", read("lib/internet-intelligence.ts").includes("FIRECRAWL_API_KEY") && read("lib/internet-intelligence.ts").includes("FIRE_CRAWL_API_KEY") && read("lib/internet-intelligence.ts").includes("FIRECRAWL_API_KEYS"));
 check("internet observations are dated and append-only", read("supabase/migrations/014_internet_intelligence.sql").includes("observed_at") && !read("supabase/migrations/014_internet_intelligence.sql").includes("unique(lead_id"));
 

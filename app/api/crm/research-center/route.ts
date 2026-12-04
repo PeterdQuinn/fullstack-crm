@@ -6,6 +6,7 @@ import { logStatusChange } from "@/lib/audit";
 import { looksLikeRealEmail } from "@/lib/email-validation";
 import { buildResearchFacts } from "@/lib/research-evidence";
 import { researchInternetPresence, type InternetObservation } from "@/lib/internet-intelligence";
+import { classifyResearchQuality } from "@/lib/lead-research";
 import { EMAIL_FAILURE_STATUS } from "@/lib/suppression";
 import { TERMINAL_STATUSES } from "@/lib/queue-definitions";
 import { hasVerifiedContactBasis } from "@/lib/contact-basis";
@@ -107,6 +108,8 @@ export async function GET() {
         research_facts: researchFacts,
         evidence_storage_ready: !factsError,
         internet_intelligence: intelligence || null,
+        research_quality: intelligence?.research_quality || "no_evidence",
+        research_warning: intelligence?.research_warning || null,
         internet_observations: observationsByLead.get(lead.id) || [],
         internet_storage_ready: !intelligenceError,
         sources,
@@ -165,6 +168,7 @@ async function selectedResearch(lead: any) {
   const { data: previousRows } = await supabase.from("lead_internet_observations").select("*").eq("lead_id", lead.id).order("observed_at", { ascending: false }).limit(200);
   const previous: InternetObservation[] = (previousRows || []).map((row: any) => ({ category: row.category, signal: row.signal, value: row.value, numericValue: row.numeric_value == null ? undefined : Number(row.numeric_value), sourceLabel: row.source_label, sourceUrl: row.source_url, confidence: row.confidence, growthDirection: row.growth_direction, observedAt: row.observed_at, identityScore: row.identity_score, matchReasons: row.match_reasons, evidenceType: row.evidence_type, publishedAt: row.published_at, corroborationCount: row.corroboration_count }));
   const internet = await researchInternetPresence(enriched, previous);
+  const researchQuality = classifyResearchQuality(internet);
   const summary = await generateLeadSummary(enriched);
   const { error: summaryError } = await supabase.from("lead_ai_summaries").upsert({
     lead_id: lead.id,
@@ -200,7 +204,14 @@ async function selectedResearch(lead: any) {
     ? `Research saved, but its evidence was not stored. Apply migration 010 to enable evidence storage. (${factsError.message})`
     : null;
   const { error: observationError } = internet.observations.length ? await supabase.from("lead_internet_observations").insert(internet.observations.map((item) => ({ lead_id: lead.id, category: item.category, signal: item.signal, value: item.value, numeric_value: item.numericValue ?? null, source_label: item.sourceLabel, source_url: item.sourceUrl, confidence: item.confidence, growth_direction: item.growthDirection, observed_at: item.observedAt, identity_score: item.identityScore ?? null, match_reasons: item.matchReasons || [], evidence_type: item.evidenceType || "single_source", published_at: item.publishedAt || null, corroboration_count: item.corroborationCount || 1 }))) : { error: null };
-  const { error: intelligenceError } = await supabase.from("lead_internet_intelligence").upsert({ lead_id: lead.id, footprint_score: internet.footprintScore, momentum_score: internet.momentumScore, momentum_label: internet.momentumLabel, summary: internet.summary, provider: internet.provider, credits_used: internet.creditsUsed, researched_at: new Date().toISOString() });
+  const researchWarning = internet.warning
+    ? "Some research sources were unavailable; persisted evidence is partial."
+    : researchQuality === "no_evidence"
+      ? "No identity-matched public evidence was persisted for this research run."
+      : researchQuality === "partial"
+        ? "Research used the business website fallback; wider source coverage was unavailable."
+        : null;
+  const { error: intelligenceError } = await supabase.from("lead_internet_intelligence").upsert({ lead_id: lead.id, footprint_score: internet.footprintScore, momentum_score: internet.momentumScore, momentum_label: internet.momentumLabel, summary: internet.summary, provider: internet.provider, credits_used: internet.creditsUsed, researched_at: new Date().toISOString(), research_quality: researchQuality, research_warning: researchWarning });
   const internetWarning = observationError || intelligenceError ? `Internet intelligence was calculated but not stored. Apply migration 014. (${observationError?.message || intelligenceError?.message})` : internet.warning || null;
 
   const socialCandidates = [
@@ -213,7 +224,7 @@ async function selectedResearch(lead: any) {
     if (!existing) await supabase.from("lead_socials").insert({ lead_id: lead.id, platform, url, is_active: true });
   }
   await logStatusChange({ leadId: lead.id, from: lead.status, to: "Scored", source: "owner", reason: "Manual AI research completed" });
-  return { summary, evidenceWarning: [evidenceWarning, internetWarning].filter(Boolean).join(" ") || null };
+  return { summary, researchQuality, evidenceWarning: [evidenceWarning, internetWarning].filter(Boolean).join(" ") || null };
 }
 
 export async function POST(req: NextRequest) {
@@ -229,8 +240,8 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "research") {
-      const { summary, evidenceWarning } = await selectedResearch(lead);
-      return NextResponse.json({ success: true, summary, warning: evidenceWarning });
+      const { summary, researchQuality, evidenceWarning } = await selectedResearch(lead);
+      return NextResponse.json({ success: true, summary, researchQuality, warning: evidenceWarning });
     }
 
     let updates: Record<string, unknown>;
