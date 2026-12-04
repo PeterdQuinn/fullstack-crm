@@ -1,6 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { researchInternetPresence, type InternetObservation } from "@/lib/internet-intelligence";
 import { mapWithConcurrency, researchClaimSize, researchPoolSize } from "@/lib/research-worker-pool.mjs";
+import { classifyResearchQuality } from "@/lib/research-quality.mjs";
 
 // Automated internet research for leads heading into outreach.
 //
@@ -91,16 +92,6 @@ export function operationalResearchSummary(observations: InternetObservation[]) 
   return evidence
     ? `Opportunity evidence: ${evidence.value} Potential fit is an unverified discovery hypothesis; ask how the related workflow operates. ${evidence.sourceUrl}`
     : "No specific public operational signal established; ask an open discovery question before assigning a need.";
-}
-
-export function classifyResearchQuality(result: {
-  provider: "firecrawl" | "company_website" | "deterministic";
-  observations: InternetObservation[];
-  warning?: string;
-}): "complete" | "partial" | "no_evidence" {
-  const identityMatched = result.observations.some(item => (item.identityScore ?? 0) >= 40 && /^https:\/\//i.test(item.sourceUrl));
-  if (!identityMatched) return "no_evidence";
-  return result.provider === "firecrawl" && !result.warning ? "complete" : "partial";
 }
 
 function researchQualityWarning(quality: "complete" | "partial" | "no_evidence", providerWarning?: string) {

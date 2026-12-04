@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mapWithConcurrency, researchClaimSize, researchPoolSize } from "../lib/research-worker-pool.mjs";
+import { classifyResearchQuality } from "../lib/research-quality.mjs";
 
 assert.equal(researchPoolSize(undefined), 2, "default worker concurrency stays conservative");
 assert.equal(researchPoolSize("3"), 3, "configured concurrency is honored");
@@ -8,6 +9,11 @@ assert.equal(researchPoolSize("invalid"), 2, "invalid configuration falls back s
 assert.equal(researchClaimSize(25, 2), 2, "claim count cannot exceed workers that will start");
 assert.equal(researchClaimSize(25, 5), 5, "a larger approved pool remains bounded");
 assert.equal(researchClaimSize(0, 0), 1, "claims always have a valid minimum");
+const sourcedObservation = { identityScore: 70, sourceUrl: "https://example.com/careers" };
+assert.equal(classifyResearchQuality({ provider: "deterministic", observations: [] }), "no_evidence");
+assert.equal(classifyResearchQuality({ provider: "company_website", observations: [sourcedObservation] }), "partial");
+assert.equal(classifyResearchQuality({ provider: "firecrawl", observations: [sourcedObservation], warning: "some sources unavailable" }), "partial");
+assert.equal(classifyResearchQuality({ provider: "firecrawl", observations: [sourcedObservation] }), "complete");
 
 let inFlight = 0;
 let maxInFlight = 0;
