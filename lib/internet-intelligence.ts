@@ -275,6 +275,7 @@ export async function researchInternetPresence(lead: LeadIdentity, previous: Int
   let creditsUsed = 0;
   const settled = await Promise.allSettled(queries.map((query) => firecrawl("search", { query, limit: 5, sources: ["web"], location: [lead.city, lead.state, "United States"].filter(Boolean).join(","), country: "US", timeout: 15_000 })));
   const errors: string[] = [];
+  let successfulSearches = 0;
   const acceptedPages = new Map<string, FirecrawlResult>();
   // Search snippets often omit the exact name/location needed by identityMatch.
   // Always include the business's declared website so research does not depend
@@ -285,10 +286,17 @@ export async function researchInternetPresence(lead: LeadIdentity, previous: Int
   }
   for (const item of settled) {
     if (item.status === "rejected") { errors.push(String(item.reason)); continue; }
+    successfulSearches++;
     creditsUsed += Number(item.value.creditsUsed || 0);
     for (const result of item.value.data?.web || []) {
       if (result.url && identityMatch(lead, result).accepted) acceptedPages.set(result.url, result);
     }
+  }
+  // Do not mark a lead researched when every provider search failed (for
+  // example, expired credentials or exhausted quota). Empty successful search
+  // results remain a valid, evidence-free research outcome.
+  if (successfulSearches === 0) {
+    throw new Error(`All ${queries.length} Firecrawl searches failed: ${errors.slice(0, 2).join("; ") || "provider returned no successful responses"}`);
   }
   // Search discovers candidates; full-page scrape supplies the actual evidence.
   const candidatesToScrape = [...acceptedPages.values()].sort((a, b) => Number(host(b.url) === ownDomain) - Number(host(a.url) === ownDomain)).slice(0, 5);

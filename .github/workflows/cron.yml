@@ -52,6 +52,11 @@ on:
         required: false
         default: "20"
         type: string
+      research_batch_size:
+        description: "Research candidates for a manual research-leads run (1–25)"
+        required: false
+        default: "25"
+        type: string
 
 concurrency:
   group: crm-pipeline
@@ -60,7 +65,7 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - name: Select routes for this trigger
         id: pick
@@ -93,6 +98,7 @@ jobs:
           APP_URL: ${{ secrets.APP_URL || secrets.NEXT_PUBLIC_APP_URL || 'https://fullstack-crm-nine.vercel.app' }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
           BATCH_SIZE: ${{ inputs.batch_size || '20' }}
+          RESEARCH_BATCH_SIZE: ${{ inputs.research_batch_size || '25' }}
         run: |
           set -euo pipefail
           ROUTE="${{ steps.pick.outputs.routes }}"
@@ -109,6 +115,48 @@ jobs:
 
           # Fail loudly on an unset secret rather than emitting a bare 401.
           [ -n "${CRON_SECRET:-}" ] || { echo "::error::CRON_SECRET secret is empty"; exit 1; }
+
+          # A manual research request is a bounded queue drain, not one request
+          # with 25 records claimed at once. The API claims at most its configured
+          # worker-pool size per request, checkpoints every outcome, and this
+          # loop continues until the requested count is reached or the queue is
+          # empty. No external outreach or publishing occurs in this route.
+          if [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ] && [ "$ROUTE" = "research-leads" ]; then
+            [[ "${RESEARCH_BATCH_SIZE:-25}" =~ ^([1-9]|1[0-9]|2[0-5])$ ]] || { echo "::error::research_batch_size must be between 1 and 25"; exit 1; }
+            REMAINING="$RESEARCH_BATCH_SIZE"
+            TOTAL_PROCESSED=0
+            TOTAL_RESEARCHED=0
+            TOTAL_ERRORS=0
+            while [ "$REMAINING" -gt 0 ]; do
+              CHUNK="$REMAINING"
+              [ "$CHUNK" -le 2 ] || CHUNK=2
+              echo "→ POST $APP_URL/api/cron/research-leads (up to $CHUNK candidates)"
+              if CODE=$(curl -sS -o body.json -w '%{http_code}' \
+                          -X POST --data-raw "{\"batchSize\":$CHUNK}" \
+                          --connect-timeout 15 --max-time 150 \
+                          -H "Authorization: Bearer $CRON_SECRET" \
+                          "$APP_URL/api/cron/research-leads"); then
+                :
+              else
+                CURL_EXIT=$?
+                echo "::error::research-leads transport failed (curl exit $CURL_EXIT, HTTP $CODE). Inspect the run before retrying."
+                exit "$CURL_EXIT"
+              fi
+              echo "HTTP $CODE"
+              cat body.json; echo
+              [ "$CODE" = "200" ] || [ "$CODE" = "500" ] || { echo "::error::research-leads returned HTTP $CODE"; exit 1; }
+              COUNTS=$(python3 -c 'import json; b=json.load(open("body.json")); print(int(b.get("processed",0)), int(b.get("researched",0)), len(b.get("errors",[])))') || { echo "::error::research response was not valid JSON"; exit 1; }
+              read -r PROCESSED RESEARCHED ERRORS <<< "$COUNTS"
+              TOTAL_PROCESSED=$((TOTAL_PROCESSED + PROCESSED))
+              TOTAL_RESEARCHED=$((TOTAL_RESEARCHED + RESEARCHED))
+              TOTAL_ERRORS=$((TOTAL_ERRORS + ERRORS))
+              [ "$PROCESSED" -gt 0 ] || break
+              REMAINING=$((REMAINING - PROCESSED))
+            done
+            echo "Research batch summary: processed=$TOTAL_PROCESSED researched=$TOTAL_RESEARCHED errors=$TOTAL_ERRORS remaining=$REMAINING"
+            [ "$TOTAL_ERRORS" -eq 0 ] || { echo "::error::one or more research records failed; successful records remain checkpointed"; exit 1; }
+            exit 0
+          fi
 
           for ATTEMPT in 1 2 3; do
             echo "→ GET $APP_URL/api/cron/$ROUTE"

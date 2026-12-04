@@ -11,6 +11,8 @@ import { researchLeadsBatch } from "@/lib/lead-research";
 // Split out, each stage gets a full budget and neither can starve the other.
 //
 // Runs between enrichment and scoring so evidence exists before anything reads it.
+// Each invocation claims only the configured bounded worker-pool size. The
+// cloud workflow can call this endpoint repeatedly for an owner-requested batch.
 export const maxDuration = 120;
 export const dynamic = "force-dynamic";
 
@@ -29,17 +31,19 @@ async function run(req: NextRequest) {
 
   const body = await req.json().catch(() => ({}));
   const requestedBatch = Number(body.batchSize);
-  const batchSize = Number.isFinite(requestedBatch)
-    ? Math.max(1, Math.min(10, Math.floor(requestedBatch)))
-    : 2;
+  const configuredDefault = Number(process.env.RESEARCH_BATCH_SIZE) || 2;
+  const batchSize = Number.isFinite(requestedBatch) && requestedBatch > 0
+    ? Math.max(1, Math.min(25, Math.floor(requestedBatch)))
+    : Math.max(1, Math.min(25, Math.floor(configuredDefault)));
   // Force refresh is a controlled reprocessing path for records researched
   // before the source-quality fix. It remains behind CRON_SECRET and the
   // automation pause gate; ordinary scheduled GETs always honor the TTL.
   const forceRefresh = req.method === "POST" && body.forceRefresh === true;
   try {
-    const research = await researchLeadsBatch(batchSize, 45_000, forceRefresh);
+    const research = await researchLeadsBatch(batchSize, 100_000, forceRefresh);
     return NextResponse.json({
       success: research.errors.length === 0,
+      requestedBatch: batchSize,
       ...research,
       timestamp: new Date().toISOString(),
     }, { status: research.errors.length ? 500 : 200 });
