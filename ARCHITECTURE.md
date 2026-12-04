@@ -79,7 +79,7 @@ It never changes a lead's status, creates AI scores, sends an email or publishes
 content. Contact-source evidence, a specific business need, a relevant service
 fit and the existing approval gates remain required before outreach.
 
-`supabase/migrations/034_research_quality.sql` (research evidence completeness) ·
+`supabase/migrations/033_bounded_prospect_screening.sql` ·
 `app/api/cron/screen-prospects/` · `lib/automation-schedule.ts`
 
 ### 2. Enrich — `cron/enrich-leads`, 3×/day

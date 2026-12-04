@@ -431,12 +431,12 @@ check("scheduled research saves identity, sources, hypotheses, service fit and n
   read("lib/lead-research.ts").includes("scheduled_recommended_next_action") &&
   read("lib/lead-research.ts").includes("scheduled_relevant_service"));
 check("research evidence quality is distinct from queue execution completion",
-  read("supabase/migrations/034_research_quality.sql").includes("research_quality in ('complete', 'partial', 'no_evidence')") &&
   read("lib/lead-research.ts").includes("classifyResearchQuality") &&
+  read("lib/lead-research.ts").includes('field_name: "research_evidence_quality"') &&
   read("lib/lead-research.ts").includes("partial: number") &&
   read("lib/lead-research.ts").includes("noEvidence: number") &&
-  read("lib/lead-research.ts").includes("research_warning: researchQualityWarning") &&
-  read("app/api/crm/research-center/route.ts").includes("research_quality: intelligence?.research_quality"));
+  read("app/api/crm/research-center/route.ts").includes("research_quality: persistedQuality") &&
+  read("app/api/crm/research-center/route.ts").includes('field_name === "research_evidence_quality"'));
 check("public workflow hypotheses are explicitly unverified and do not unlock automatic claims",
   read("lib/lead-research.ts").includes("Public evidence does not establish that the business has a problem") &&
   read("lib/acquisition-qualification.ts").includes('observation.evidence_type === "verified"'));

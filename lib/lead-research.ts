@@ -110,6 +110,28 @@ function researchQualityWarning(quality: "complete" | "partial" | "no_evidence",
   return null;
 }
 
+export function buildResearchQualityFacts(
+  leadId: string,
+  quality: "complete" | "partial" | "no_evidence",
+  warning: string | null,
+  researchedAt = new Date().toISOString(),
+  evidenceCount = 0,
+): ResearchFactRow[] {
+  const certainty: ResearchFactRow["certainty"] = quality === "complete" ? "verified" : quality === "partial" ? "single_source" : "not_found";
+  const facts: ResearchFactRow[] = [{
+    lead_id: leadId, field_name: "research_evidence_quality", label: "Research evidence quality",
+    field_value: quality, certainty, source_label: "Persisted Legion research run", source_url: null,
+    source_count: evidenceCount, researched_at: researchedAt,
+  }];
+  if (warning) facts.push({
+    lead_id: leadId, field_name: "research_evidence_warning", label: "Research coverage note",
+    field_value: warning, certainty: quality === "no_evidence" ? "not_found" : "single_source",
+    source_label: "Persisted Legion research run", source_url: null, source_count: evidenceCount,
+    researched_at: researchedAt,
+  });
+  return facts;
+}
+
 export function dedupeResearchCandidates<T extends { business_name?: string | null; website?: string | null; city?: string | null; state?: string | null }>(leads: T[]) {
   const normalized = (value: unknown) => String(value || "").toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[^a-z0-9]/g, "");
   const seen = new Set<string>();
@@ -233,15 +255,19 @@ export async function researchLeadsBatch(batchSize = 2, deadlineMs = 100_000, fo
         result.observations += internet.observations.length;
       }
 
-      const facts = buildOperationalResearchFacts(lead, internet.observations, researchedAt);
+      const qualityWarning = researchQualityWarning(researchQuality, internet.warning);
+      const facts = [
+        ...buildOperationalResearchFacts(lead, internet.observations, researchedAt),
+        ...buildResearchQualityFacts(lead.id, researchQuality, qualityWarning, researchedAt,
+          internet.observations.filter(item => (item.identityScore ?? 0) >= 40).length),
+      ];
       const { error: factsError } = await supabase.from("lead_research_facts").upsert(facts, { onConflict: "lead_id,field_name" });
       if (factsError) throw new Error(`Research findings were gathered but not saved: ${factsError.message}`);
 
       const { error: intelligenceError } = await supabase.from("lead_internet_intelligence").upsert({
         lead_id: lead.id, footprint_score: internet.footprintScore, momentum_score: internet.momentumScore,
         momentum_label: internet.momentumLabel, summary: operationalResearchSummary(internet.observations), provider: internet.provider,
-        credits_used: internet.creditsUsed, researched_at: researchedAt, research_quality: researchQuality,
-        research_warning: researchQualityWarning(researchQuality, internet.warning),
+        credits_used: internet.creditsUsed, researched_at: researchedAt,
       });
       if (intelligenceError) throw new Error(`Research summary was not saved: ${intelligenceError.message}`);
 
