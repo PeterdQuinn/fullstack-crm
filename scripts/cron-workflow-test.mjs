@@ -42,6 +42,16 @@ if [ "\${TEST_RECOVER:-}" = "yes" ] && [ "$(wc -l < calls)" -gt 1 ]; then
   printf 200
   exit 0
 fi
+if [ "\${TEST_RESEARCH:-}" = "yes" ]; then
+  count=$(wc -l < calls)
+  if [ "$count" -eq 13 ]; then
+    printf '%s' '{"success":true,"processed":1,"researched":1,"errors":[]}' > body.json
+  else
+    printf '%s' '{"success":true,"processed":2,"researched":2,"errors":[]}' > body.json
+  fi
+  printf 200
+  exit 0
+fi
 printf '%s' "$TEST_BODY" > body.json
 printf '%s' "$TEST_HTTP"
 exit "$TEST_EXIT"
@@ -89,6 +99,18 @@ exit "$TEST_EXIT"
   assert.match(pilotArgs, /"batchSize":25/);
   assert.equal(fs.readFileSync(path.join(temp, "calls"), "utf8"), "call\n");
   console.log("PASS manual 25-record enrichment uses authenticated POST");
+
+  fs.writeFileSync(path.join(temp, "calls"), "");
+  const researchShell = shell.replace('ROUTE="discover-leads"', 'ROUTE="research-leads"');
+  const researchPilot = spawnSync("bash", ["-c", researchShell], { cwd: temp, encoding: "utf8",
+    env: { PATH: `${temp}:${process.env.PATH}`, APP_URL: "https://example.invalid", CRON_SECRET: "test-only",
+      GITHUB_EVENT_NAME: "workflow_dispatch", RESEARCH_BATCH_SIZE: "25", TEST_RESEARCH: "yes", TEST_HTTP: "200", TEST_EXIT: "0" } });
+  assert.equal(researchPilot.status, 0, `${researchPilot.stdout}\n${researchPilot.stderr}`);
+  assert.match(researchPilot.stdout, /processed=25 researched=25 errors=0/);
+  assert.equal(fs.readFileSync(path.join(temp, "calls"), "utf8").trim().split("\n").length, 13,
+    "a 25-candidate batch is drained in bounded two-record requests");
+  assert.match(fs.readFileSync(path.join(temp, "curl-args"), "utf8"), /-X POST/);
+  console.log("PASS manual 25-candidate research batch drains through bounded authenticated requests");
 
   fs.writeFileSync(path.join(temp, "calls"), "");
   const invalidPilot = spawnSync("bash", ["-c", pilotShell], { cwd: temp, encoding: "utf8",

@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { researchInternetPresence, isFirecrawlConfigured, type InternetObservation } from "@/lib/internet-intelligence";
+import { mapWithConcurrency, researchClaimSize, researchPoolSize } from "@/lib/research-worker-pool.mjs";
 
 // Automated internet research for leads heading into outreach.
 //
@@ -116,16 +117,25 @@ function toObservation(row: any): InternetObservation {
 }
 
 // A single lead's research is four Firecrawl searches, up to five page scrapes
-// and an LLM read. deadlineMs only stops another lead being started, so each
-// lead also gets a hard cap — one slow source must not consume the route.
-// Measured: four Firecrawl searches and five scrapes in parallel plus the LLM
-// read runs 20-60s depending on how slow the slowest source is. 45s cut off
-// healthy runs. deadlineMs is deliberately well below this so a second lead is
-// only started when it can still finish inside the route's 120s ceiling.
+// and an LLM read. Each lead has a hard cap, and a small worker pool bounds
+// provider concurrency while allowing independent candidates to make progress.
 const PER_LEAD_TIMEOUT_MS = 70_000;
 
-export async function researchLeadsBatch(batchSize = 2, deadlineMs = 45_000, forceRefresh = false): Promise<ResearchResult> {
-  const startedAt = Date.now();
+async function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Research exceeded ${timeoutMs / 1000}s`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export async function researchLeadsBatch(batchSize = 2, deadlineMs = 100_000, forceRefresh = false): Promise<ResearchResult> {
   const result: ResearchResult = { processed: 0, researched: 0, observations: 0, creditsUsed: 0, errors: [] };
 
   // A missing key must fail loudly. Silently producing no evidence is exactly
@@ -138,9 +148,13 @@ export async function researchLeadsBatch(batchSize = 2, deadlineMs = 45_000, for
   // The screening RPC is the persistent queue and is the only entry point to
   // this bounded, provider-backed stage. It applies row locks so simultaneous
   // scheduled/manual runs cannot spend research credits on the same business.
-  // Claim only what this invocation can start before its cutoff. A broader
-  // claim would strand unstarted rows as `running` until stale-claim recovery.
-  const claimLimit = Math.min(batchSize, Math.max(1, Math.floor(deadlineMs / PER_LEAD_TIMEOUT_MS)));
+  // Claim only the bounded number of records this invocation will start.
+  // Previously this was floor(45s / 70s), clamped to one, and then processed
+  // sequentially: every scheduled call could ever research only one lead.
+  // Claiming more than the pool can start would leave rows `running` until TTL.
+  const concurrency = researchPoolSize(process.env.RESEARCH_CONCURRENCY);
+  const claimLimit = researchClaimSize(batchSize, concurrency);
+  const perLeadTimeoutMs = Math.min(PER_LEAD_TIMEOUT_MS, Math.max(1, deadlineMs - 20_000));
   const { data: claims, error: claimError } = await supabase.rpc("claim_prospect_research_batch", {
     p_limit: claimLimit,
     p_force_refresh: forceRefresh,
@@ -176,8 +190,7 @@ export async function researchLeadsBatch(batchSize = 2, deadlineMs = 45_000, for
   await Promise.all(missingClaims.map((leadId: string) => supabase.rpc("finish_prospect_research", { p_lead_id: leadId, p_outcome: "failed" })));
   if (missingClaims.length) result.errors.push(`${missingClaims.length} claimed leads changed eligibility before research`);
 
-  for (const lead of due) {
-    if (Date.now() - startedAt > deadlineMs) break;
+  await mapWithConcurrency(due, concurrency, async (lead: any) => {
     result.processed++;
     try {
       const { data: previousRows, error: previousError } = await supabase
@@ -185,11 +198,10 @@ export async function researchLeadsBatch(batchSize = 2, deadlineMs = 45_000, for
         .order("observed_at", { ascending: false }).limit(200);
       if (previousError) throw new Error(`Cannot read previous evidence: ${previousError.message}`);
 
-      const internet = await Promise.race([
+      const internet = await withTimeout(
         researchInternetPresence(lead as any, (previousRows || []).map(toObservation)),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error(`Research exceeded ${PER_LEAD_TIMEOUT_MS / 1000}s`)), PER_LEAD_TIMEOUT_MS)),
-      ]);
+        perLeadTimeoutMs,
+      );
 
       const researchedAt = new Date().toISOString();
 
@@ -233,6 +245,6 @@ export async function researchLeadsBatch(batchSize = 2, deadlineMs = 45_000, for
       if (finishError) result.errors.push(`Could not persist failed research checkpoint for ${lead.business_name}`);
       result.errors.push(`${lead.business_name}: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }
+  });
   return result;
 }

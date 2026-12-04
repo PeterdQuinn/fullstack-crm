@@ -89,6 +89,22 @@ const internetIntelligence = await import(`file://${path.join(out, "internet-int
 const contactBasis = await import(`file://${path.join(out, "contact-basis.js")}`);
 const serverAppOrigin = await import(`file://${path.join(out, "server-app-origin.js")}`);
 
+const originalFetch = globalThis.fetch;
+const originalResearchKey = process.env.FIRE_CRAWL_API_KEY;
+process.env.FIRE_CRAWL_API_KEY = "synthetic-invalid-provider-key";
+globalThis.fetch = async () => ({ ok: false, status: 401, json: async () => ({ error: "unauthorized" }) });
+let rejectedInvalidResearchCredential = false;
+try {
+  await internetIntelligence.researchInternetPresence({ business_name: "Synthetic HVAC", city: "Phoenix", state: "AZ" });
+} catch (error) {
+  rejectedInvalidResearchCredential = String(error).includes("All 4 Firecrawl searches failed")
+    && String(error).includes("401");
+} finally {
+  globalThis.fetch = originalFetch;
+  if (originalResearchKey === undefined) delete process.env.FIRE_CRAWL_API_KEY;
+  else process.env.FIRE_CRAWL_API_KEY = originalResearchKey;
+}
+
 let passed = 0;
 let failed = 0;
 function check(name, condition) {
@@ -144,6 +160,7 @@ const evidenceFacts = researchEvidence.buildResearchFacts({ address: "Mesa, AZ",
 check("research address removes duplicate city values", researchEvidence.cleanResearchAddress({ address: "Mesa, AZ", city: "Mesa", state: "AZ" }) === "Mesa, AZ");
 check("website technology is not labeled operating software", evidenceFacts.find(f => f.field_name === "website_technologies")?.label === "Website technology" && evidenceFacts.find(f => f.field_name === "current_software")?.certainty === "not_found");
 check("single source research is not labeled verified", evidenceFacts.find(f => f.field_name === "industry")?.certainty === "single_source");
+check("provider authentication failure cannot be recorded as successful empty research", rejectedInvalidResearchCredential);
 const internetScores = internetIntelligence.scoreInternetIntelligence([
   { category: "hiring", signal: "Now hiring technicians", value: "Three openings", sourceLabel: "Careers", sourceUrl: "https://example.com/careers", observedAt: new Date().toISOString(), confidence: "high", growthDirection: 1 },
   { category: "expansion", signal: "New location", value: "Opened a second branch", sourceLabel: "News", sourceUrl: "https://example.com/news", observedAt: new Date().toISOString(), confidence: "medium", growthDirection: 1 },
@@ -213,8 +230,8 @@ check("research POST uses the same owner pause gate as scheduled GET",
   researchCronRoute.includes('req, () => run(req)'));
 check("controlled research reprocessing is secret-gated and bounded",
   researchCronRoute.includes('req.method === "POST" && body.forceRefresh === true') &&
-  researchCronRoute.includes('Math.min(10, Math.floor(requestedBatch))') &&
-  researchCronRoute.includes('researchLeadsBatch(batchSize, 45_000, forceRefresh)'));
+  researchCronRoute.includes('Math.min(25, Math.floor(requestedBatch))') &&
+  researchCronRoute.includes('researchLeadsBatch(batchSize, 100_000, forceRefresh)'));
 check("only a complete sentence can be pasted into outreach", (() => {
   const junk = ["REMOVEDcame out and did an excellent job on couple of neglected issues",
     "SKILLED HVAC PROFESSIONALS YOU CAN TRUST IN YOUR HOME We understand th",
@@ -345,9 +362,12 @@ check("research is its own stage, not a passenger on enrichment",
 check("one slow lead cannot consume the research route",
   read("lib/lead-research.ts").includes("PER_LEAD_TIMEOUT_MS = 70_000") &&
   read("lib/lead-research.ts").includes("Promise.race"));
-// A second lead may only start while 70s of work still fits under the ceiling.
-check("the research cutoff leaves room for the lead it starts",
-  read("lib/lead-research.ts").includes("deadlineMs = 45_000"));
+// Research uses a conservative bounded pool rather than a 45s cutoff that
+// clamped every 70s lead to one sequential claim.
+check("research claims only the candidates its bounded worker pool starts",
+  read("lib/lead-research.ts").includes("researchClaimSize(batchSize, concurrency)") &&
+  read("lib/lead-research.ts").includes("mapWithConcurrency(due, concurrency") &&
+  read("lib/research-worker-pool.mjs").includes("MAX_RESEARCH_CONCURRENCY = 5"));
 check("scheduled discovery asks for a full batch",
   read("app/api/cron/discover-leads/route.ts").includes("limit: 25"));
 check("status reports what is mailable, not just what is qualified",
@@ -388,8 +408,12 @@ check("research can qualify prospects before contact data exists",
 check("scheduled research prioritizes target trades and deduplicates businesses",
   read("lib/lead-research.ts").includes("dedupeResearchCandidates") &&
   read("lib/lead-research.ts").includes('rpc("claim_prospect_research_batch"') &&
-  read("lib/lead-research.ts").includes("Math.floor(deadlineMs / PER_LEAD_TIMEOUT_MS)") &&
+  read("lib/lead-research.ts").includes("researchClaimSize(batchSize, concurrency)") &&
   read("supabase/migrations/033_bounded_prospect_screening.sql").includes("q.disposition = 'arizona_target_research'"));
+check("manual cloud research drains a bounded owner-requested batch",
+  read(".github/workflows/cron.yml").includes("research_batch_size") &&
+  read(".github/workflows/cron.yml").includes('ROUTE" = "research-leads"') &&
+  read(".github/workflows/cron.yml").includes("TOTAL_RESEARCHED"));
 check("scheduled research saves identity, sources, hypotheses, service fit and next action",
   read("lib/lead-research.ts").includes("buildOperationalResearchFacts") &&
   read("lib/lead-research.ts").includes('from("lead_research_facts").upsert') &&
@@ -404,6 +428,9 @@ check("empty research is retried sooner than sourced results",
 check("business-owned websites are researched even when search snippets omit identity",
   read("lib/internet-intelligence.ts").includes("Always include the business's declared website") &&
   read("lib/internet-intelligence.ts").includes("customer portal OR dispatch"));
+check("provider-wide research failures remain retryable errors instead of false zero-signal success",
+  read("lib/internet-intelligence.ts").includes("successfulSearches === 0") &&
+  read("lib/internet-intelligence.ts").includes("All ${queries.length} Firecrawl searches failed"));
 check("Firecrawl supports deployment and key rotation env names", read("lib/internet-intelligence.ts").includes("FIRECRAWL_API_KEY") && read("lib/internet-intelligence.ts").includes("FIRE_CRAWL_API_KEY") && read("lib/internet-intelligence.ts").includes("FIRECRAWL_API_KEYS"));
 check("internet observations are dated and append-only", read("supabase/migrations/014_internet_intelligence.sql").includes("observed_at") && !read("supabase/migrations/014_internet_intelligence.sql").includes("unique(lead_id"));
 
