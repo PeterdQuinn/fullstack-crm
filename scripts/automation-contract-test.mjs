@@ -71,12 +71,20 @@ try {
 // loader treats it as a bare package name. Rewrite aliases to relative
 // specifiers (and add the .js extension Node requires) so the modules below can
 // actually be imported.
-for (const file of fs.readdirSync(out).filter((f) => f.endsWith(".js"))) {
-  const target = path.join(out, file);
+function emittedJavaScript(directory) {
+  return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const target = path.join(directory, entry.name);
+    return entry.isDirectory() ? emittedJavaScript(target) : entry.name.endsWith(".js") ? [target] : [];
+  });
+}
+for (const target of emittedJavaScript(out)) {
   const src = fs.readFileSync(target, "utf8");
   const rewritten = src.replaceAll('"./ai-budget"', '"./ai-budget.js"').replace(
     /(\bfrom\s*["'])@\/lib\/([^"']+)(["'])/g,
     (_m, head, mod, tail) => `${head}./${mod}.js${tail}`
+  ).replace(
+    /(\bfrom\s*["'])(\.{1,2}\/[^"']+)(["'])/g,
+    (_m, head, specifier, tail) => /\.js$/.test(specifier) ? `${head}${specifier}${tail}` : `${head}${specifier}.js${tail}`
   );
   if (rewritten !== src) fs.writeFileSync(target, rewritten);
 }
@@ -92,8 +100,11 @@ const serverAppOrigin = await import(`file://${path.join(out, "server-app-origin
 
 const originalFetch = globalThis.fetch;
 const firecrawlEnvNames = ["FIRECRAWL_API_KEY", "FIRE_CRAWL_API_KEY", "FIRECRAWL_API_KEYS", "FIRECRAWL_KEY"];
-const originalFirecrawlEnv = Object.fromEntries(firecrawlEnvNames.map(name => [name, process.env[name]]));
+const providerEnvNames = [...firecrawlEnvNames, "PRODUCERFORGE_OLLAMA_API_KEY", "SERPAPI_API_KEY"];
+const originalProviderEnv = Object.fromEntries(providerEnvNames.map(name => [name, process.env[name]]));
 for (const name of firecrawlEnvNames) delete process.env[name];
+delete process.env.PRODUCERFORGE_OLLAMA_API_KEY;
+delete process.env.SERPAPI_API_KEY;
 process.env.FIRE_CRAWL_API_KEY = "synthetic-invalid-provider-key";
 let providerCalls = 0;
 globalThis.fetch = async () => { providerCalls++; return { ok: false, status: 401, json: async () => ({ error: "unauthorized" }) }; };
@@ -106,9 +117,9 @@ try {
   invalidResearchRepeatDidNotCallProvider = providerCalls === firstCallCount && repeated.provider === "deterministic";
 } finally {
   globalThis.fetch = originalFetch;
-  for (const name of firecrawlEnvNames) {
-    if (originalFirecrawlEnv[name] === undefined) delete process.env[name];
-    else process.env[name] = originalFirecrawlEnv[name];
+  for (const name of providerEnvNames) {
+    if (originalProviderEnv[name] === undefined) delete process.env[name];
+    else process.env[name] = originalProviderEnv[name];
   }
 }
 
@@ -205,19 +216,19 @@ const placeholderWebsiteScore = internetIntelligence.scoreInternetIntelligence([
 check("placeholder website values cannot create domain matches or footprint score", !placeholderWebsiteIdentity.accepted && placeholderWebsiteScore.footprintScore === 0);
 let placeholderResearch = null;
 try {
-  for (const name of firecrawlEnvNames) delete process.env[name];
+  for (const name of providerEnvNames) delete process.env[name];
   placeholderResearch = await internetIntelligence.researchInternetPresence({ business_name: "No Website LLC", website: "null" });
 } finally {
-  for (const name of firecrawlEnvNames) {
-    if (originalFirecrawlEnv[name] === undefined) delete process.env[name];
-    else process.env[name] = originalFirecrawlEnv[name];
+  for (const name of providerEnvNames) {
+    if (originalProviderEnv[name] === undefined) delete process.env[name];
+    else process.env[name] = originalProviderEnv[name];
   }
 }
 check("placeholder website research never persists a synthetic https://null source", placeholderResearch?.provider === "deterministic"
   && !placeholderResearch.observations.some(item => item.sourceUrl === "https://null" || item.value === "null"));
 const corroborated = internetIntelligence.corroborateObservations([
   { category: "hiring", signal: "Hiring activity", value: "Hiring technicians", sourceLabel: "Careers", sourceUrl: "https://example.com/careers", observedAt: new Date().toISOString(), confidence: "medium", growthDirection: 1 },
-  { category: "hiring", signal: "Hiring activity", value: "Technician openings", sourceLabel: "Jobs", sourceUrl: "https://jobs.example.org/example", observedAt: new Date().toISOString(), confidence: "medium", growthDirection: 1 },
+  { category: "hiring", signal: "Hiring activity", value: "Hiring technicians", sourceLabel: "Jobs", sourceUrl: "https://jobs.example.org/example", observedAt: new Date().toISOString(), confidence: "medium", growthDirection: 1 },
 ]);
 check("two independent sources corroborate an internet fact", corroborated.every(item => item.evidenceType === "verified" && item.corroborationCount === 2));
 const groundedEmail = emailTemplates.renderOutreachEmail({ leadId: "grounded", businessName: "Example HVAC", emailSentCount: 0, verifiedDetail: "The company is hiring three technicians." });
@@ -475,9 +486,9 @@ check("empty research is retried sooner than sourced results",
 check("business-owned websites are researched even when search snippets omit identity",
   read("lib/internet-intelligence.ts").includes("Always include the business's declared website") &&
   read("lib/internet-intelligence.ts").includes("customer portal OR dispatch"));
-check("provider-wide failures fall back to direct research and stop spending repeated auth attempts",
+check("provider-wide failures fall back to capped public search and stop repeated Firecrawl auth attempts",
   read("lib/internet-intelligence.ts").includes("successfulSearches === 0") &&
-  read("lib/internet-intelligence.ts").includes("Firecrawl search was unavailable") &&
+  read("lib/internet-intelligence.ts").includes("existing capped public-search fallback") &&
   read("lib/internet-intelligence.ts").includes("firecrawlCooldownUntil"));
 check("Firecrawl supports deployment and key rotation env names", read("lib/internet-intelligence.ts").includes("FIRECRAWL_API_KEY") && read("lib/internet-intelligence.ts").includes("FIRE_CRAWL_API_KEY") && read("lib/internet-intelligence.ts").includes("FIRECRAWL_API_KEYS"));
 check("internet observations are dated and append-only", read("supabase/migrations/014_internet_intelligence.sql").includes("observed_at") && !read("supabase/migrations/014_internet_intelligence.sql").includes("unique(lead_id"));

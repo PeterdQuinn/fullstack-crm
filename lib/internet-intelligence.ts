@@ -4,6 +4,9 @@ import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import { load as loadHtml } from "cheerio";
 import { pinnedPublicLookup } from "@/lib/pinned-public-lookup";
+import { searchPublicWeb } from "@/lib/insurance/search";
+import { reserveInsuranceRequest } from "@/lib/insurance/db";
+import { safePublicUrl } from "@/lib/insurance/types";
 
 export type InternetSignalCategory =
   | "reputation" | "hiring" | "expansion" | "advertising"
@@ -33,7 +36,7 @@ export interface InternetIntelligence {
   summary: string;
   observations: InternetObservation[];
   creditsUsed: number;
-  provider: "firecrawl" | "company_website" | "deterministic";
+  provider: "firecrawl" | "company_website" | "deterministic" | "serpapi" | "ollama";
   warning?: string;
 }
 
@@ -42,6 +45,8 @@ type LeadIdentity = {
   website?: string | null;
   city?: string | null;
   state?: string | null;
+  industry?: string | null;
+  niche?: string | null;
   phone?: string | null;
   google_rating?: number | string | null;
   google_review_count?: number | string | null;
@@ -146,6 +151,61 @@ async function fetchCompanyHtml(input: string, rootHost: string, redirects = 0):
   });
 }
 
+function publicResearchUrl(input: string): URL | null {
+  const safe = safePublicUrl(input);
+  if (!safe) return null;
+  try {
+    const url = new URL(safe);
+    if (url.protocol !== "https:" || url.port || isIP(url.hostname)) return null;
+    url.hash = "";
+    return url;
+  } catch { return null; }
+}
+
+/** Retrieve third-party search results only after HTTPS, DNS and redirect checks. */
+async function fetchPublicResearchHtml(input: string, redirects = 0): Promise<{ url: string; html: string } | null> {
+  const url = publicResearchUrl(input);
+  if (!url || redirects > 2) return null;
+  const addresses = await lookup(url.hostname, { family: 4, all: true, verbatim: true });
+  if (!addresses.length || addresses.some(item => !isPublicIpv4(item.address))) return null;
+  const selected = addresses[0];
+  return new Promise((resolve, reject) => {
+    const request = httpsRequest({
+      hostname: url.hostname, servername: url.hostname, method: "GET", path: `${url.pathname}${url.search}`,
+      headers: { Accept: "text/html,application/xhtml+xml", "User-Agent": "FullStackPublicResearch/1.0" },
+      lookup: pinnedPublicLookup(selected.address, 4), timeout: 8000,
+    }, response => {
+      const status = response.statusCode ?? 0;
+      if ([301, 302, 303, 307, 308].includes(status)) {
+        const location = response.headers.location;
+        response.resume();
+        if (!location || redirects >= 2) return resolve(null);
+        let next: URL;
+        try { next = new URL(location, url); if (!publicResearchUrl(next.href)) return resolve(null); }
+        catch { return resolve(null); }
+        return resolve(fetchPublicResearchHtml(next.href, redirects + 1));
+      }
+      const contentType = String(response.headers["content-type"] || "").toLowerCase();
+      if (status < 200 || status >= 300 || !/^(text\/html|application\/xhtml\+xml)(?:;|$)/.test(contentType)) {
+        response.resume(); return resolve(null);
+      }
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      response.on("data", (chunk: Buffer | string) => {
+        const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        bytes += value.length;
+        if (bytes > 400_000) { request.destroy(new Error("Public research page exceeded the byte limit")); return; }
+        chunks.push(value);
+      });
+      response.on("end", () => resolve({ url: url.href, html: Buffer.concat(chunks).toString("utf8") }));
+      response.on("error", reject);
+    });
+    request.on("timeout", () => request.destroy(new Error("Public research page timed out")));
+    request.on("error", reject);
+    request.end();
+  });
+}
+
 async function directCompanyWebsiteResearch(lead: LeadIdentity, previous: InternetObservation[], observedAt: string,
   baseline: InternetObservation[], warning?: string): Promise<InternetIntelligence> {
   const rootHost = host(lead.website);
@@ -198,10 +258,16 @@ async function directCompanyWebsiteResearch(lead: LeadIdentity, previous: Intern
   const observations = [...baseline];
   for (const page of pages) observations.push(...observationsFromPage(lead, page, observedAt));
   try {
-    const extracted = await extractOutreachFact(lead, pages.map(page => ({ url: page.url!, markdown: `${page.title || ""}. ${page.description || ""} ${page.markdown || ""}` })));
-    if (extracted) observations.push({ category: extracted.category as InternetSignalCategory, signal: OUTREACH_FACT_SIGNAL,
-      value: extracted.fact, sourceLabel: `Verified by ${extracted.provider}`, sourceUrl: extracted.sourceUrl,
-      observedAt, confidence: "high", growthDirection: extracted.growthDirection });
+    const sourcePages = pages.map(page => ({ url: page.url!, markdown: `${page.title || ""}. ${page.description || ""} ${page.markdown || ""}` }));
+    const extracted = await extractOutreachFact(lead, sourcePages);
+    if (extracted) {
+      const page = pages.find(item => item.url === extracted.sourceUrl);
+      const match = page ? identityMatch(lead, page) : { score: 0, reasons: [] as string[] };
+      observations.push({ category: extracted.category as InternetSignalCategory, signal: OUTREACH_FACT_SIGNAL,
+        value: extracted.fact, sourceLabel: `Extracted from source by ${extracted.provider}`, sourceUrl: extracted.sourceUrl,
+        observedAt, confidence: "high", growthDirection: extracted.growthDirection,
+        identityScore: match.score, matchReasons: match.reasons });
+    }
   } catch { errors.push("Evidence-based outreach extraction was unavailable"); }
   const unique = corroborateObservations([...new Map(observations.map(item => [`${item.category}:${item.sourceUrl}:${item.signal}:${item.value}`, item])).values()]);
   const scores = scoreInternetIntelligence(unique, lead, previous);
@@ -209,6 +275,89 @@ async function directCompanyWebsiteResearch(lead: LeadIdentity, previous: Intern
   return { ...scores, observations: unique, creditsUsed: 0, provider: pages.length ? "company_website" : "deterministic",
     summary: pages.length ? `Public company website reviewed: ${pages.length} page(s).` : "No public company website evidence was retrieved; no business need is inferred.",
     warning: finalWarning };
+}
+
+function identityConfirmed(lead: LeadIdentity, page: FirecrawlResult) {
+  return identityMatch(lead, page).reasons.some(reason => ["business name", "phone", "address", "owner"].includes(reason));
+}
+
+/** Existing capped Ollama/SerpAPI search fallback for when Firecrawl is unavailable. */
+async function searchBackedResearch(lead: LeadIdentity, previous: InternetObservation[], observedAt: string,
+  baseline: InternetObservation[], firecrawlWarning: string): Promise<InternetIntelligence> {
+  const query = `${lead.business_name} ${[lead.city, lead.state, lead.industry, lead.niche].filter(Boolean).join(" ")} hiring expansion service operations software workflow automation`;
+  let found: Awaited<ReturnType<typeof searchPublicWeb>>;
+  try {
+    found = await searchPublicWeb(query, {
+      reserve: reserveInsuranceRequest,
+      serpKey: process.env.SERPAPI_API_KEY,
+      ollamaKey: process.env.PRODUCERFORGE_OLLAMA_API_KEY,
+      maxResults: 5,
+    });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "Existing public search providers are unavailable";
+    return directCompanyWebsiteResearch(lead, previous, observedAt, baseline,
+      `${firecrawlWarning}; existing web-search fallback unavailable (${reason})`);
+  }
+
+  const candidates = found.sources.filter(source => {
+    const url = publicResearchUrl(source.url);
+    if (!url) return false;
+    const result = { url: url.href, title: source.title, description: source.snippet };
+    return identityMatch(lead, result).accepted;
+  }).slice(0, 5);
+  const retrieved = await Promise.allSettled(candidates.map(async candidate => {
+    const response = await fetchPublicResearchHtml(candidate.url);
+    if (!response) return null;
+    const $ = loadHtml(response.html);
+    const title = $("title").first().text().trim().slice(0, 240) || candidate.title;
+    const description = $("meta[name='description']").attr("content")?.trim() || "";
+    $("script,style,nav,footer,header,svg,noscript,iframe,form").remove();
+    const page: FirecrawlResult = { url: response.url, title, description,
+      markdown: $("body").text().replace(/\s+/g, " ").trim().slice(0, 20_000) };
+    return identityConfirmed(lead, page) ? page : null;
+  }));
+  const pages: FirecrawlResult[] = [];
+  let retrievalFailures = 0;
+  let identityMismatches = 0;
+  for (const item of retrieved) {
+    if (item.status === "rejected") { retrievalFailures++; continue; }
+    if (item.value) pages.push(item.value);
+    else identityMismatches++;
+  }
+  if (!pages.length) {
+    const outcome = candidates.length
+      ? `${candidates.length} search candidates; 0 retrieved pages passed business-identity verification`
+      : "public web search returned no identity-matched company sources";
+    return directCompanyWebsiteResearch(lead, previous, observedAt, baseline,
+      `${firecrawlWarning}; ${found.provider} search ${outcome}`);
+  }
+
+  const observations = [...baseline];
+  for (const page of pages) observations.push(...observationsFromPage(lead, page, observedAt));
+  const errors = [firecrawlWarning, found.warning,
+    retrievalFailures ? `${retrievalFailures} public source pages could not be retrieved` : null,
+    identityMismatches ? `${identityMismatches} search candidates did not confirm business identity` : null,
+  ].filter(Boolean);
+  try {
+    const extracted = await extractOutreachFact(lead, pages.map(page => ({ url: page.url!, markdown: `${page.title || ""}. ${page.description || ""} ${page.markdown || ""}` })));
+    if (extracted) {
+      const page = pages.find(item => item.url === extracted.sourceUrl);
+      const match = page ? identityMatch(lead, page) : { score: 0, reasons: [] as string[] };
+      observations.push({ category: extracted.category as InternetSignalCategory, signal: OUTREACH_FACT_SIGNAL,
+        value: extracted.fact, sourceLabel: `Extracted from source by ${extracted.provider}`, sourceUrl: extracted.sourceUrl,
+        observedAt, confidence: "high", growthDirection: extracted.growthDirection,
+        identityScore: match.score, matchReasons: match.reasons });
+    } else {
+      errors.push("AI fact extraction found no usable source-grounded fact");
+    }
+  } catch {
+    errors.push("AI fact extraction was unavailable");
+  }
+  const unique = corroborateObservations([...new Map(observations.map(item => [`${item.category}:${item.sourceUrl}:${item.signal}:${item.value}`, item])).values()]);
+  const scores = scoreInternetIntelligence(unique, lead, previous);
+  return { ...scores, observations: unique, creditsUsed: 0, provider: found.provider,
+    summary: `${found.provider} search retrieved ${pages.length} identity-confirmed public source page(s).`,
+    warning: errors.length ? errors.join("; ").slice(0, 600) : undefined };
 }
 
 async function firecrawl(path: string, body: Record<string, unknown>) {
@@ -260,6 +409,15 @@ function host(website?: string | null): string {
 
 const normalized = (value: unknown) => String(value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 const phoneDigits = (value: unknown) => String(value || "").replace(/\D/g, "").slice(-10);
+
+function sourceDomain(value: string) {
+  const hostname = host(value);
+  const labels = hostname.split(".").filter(Boolean);
+  if (labels.length <= 2) return hostname;
+  const publicSuffix = labels.slice(-2).join(".");
+  const twoPartSuffixes = new Set(["co.uk", "org.uk", "gov.uk", "com.au", "net.au", "org.au", "co.nz", "com.br", "com.mx", "co.jp", "co.in", "com.sg", "com.tr", "co.za"]);
+  return labels.slice(twoPartSuffixes.has(publicSuffix) ? -3 : -2).join(".");
+}
 
 export function identityMatch(lead: LeadIdentity, result: FirecrawlResult) {
   const content = `${result.title || ""} ${result.description || ""} ${result.markdown || ""}`.toLowerCase();
@@ -350,13 +508,13 @@ function observationsFromPage(lead: LeadIdentity, result: FirecrawlResult, obser
 export function corroborateObservations(items: InternetObservation[]): InternetObservation[] {
   const sourcesBySignal = new Map<string, Set<string>>();
   for (const item of items) {
-    const key = `${item.category}:${normalized(item.signal)}`;
-    const sources = sourcesBySignal.get(key) || new Set<string>(); sources.add(host(item.sourceUrl)); sourcesBySignal.set(key, sources);
+    const key = `${item.category}:${normalized(item.signal)}:${normalized(item.value)}`;
+    const sources = sourcesBySignal.get(key) || new Set<string>(); sources.add(sourceDomain(item.sourceUrl)); sourcesBySignal.set(key, sources);
   }
   // "Verified" must mean two independent sources actually agreed. The previous
   // `count >= 2 || confidence === "high"` stamped every single-source scrape as
   // verified, which marked 41 of 41 review-page fragments as corroborated fact.
-  return items.map((item) => { const count = sourcesBySignal.get(`${item.category}:${normalized(item.signal)}`)?.size || 1; return { ...item, corroborationCount: count, evidenceType: count >= 2 ? "verified" : "single_source", confidence: count >= 2 ? "high" : item.confidence }; });
+  return items.map((item) => { const count = sourcesBySignal.get(`${item.category}:${normalized(item.signal)}:${normalized(item.value)}`)?.size || 1; return { ...item, corroborationCount: count, evidenceType: count >= 2 ? "verified" : "single_source", confidence: count >= 2 ? "high" : item.confidence }; });
 }
 
 export function buildCallPreparation(lead: LeadIdentity, observations: InternetObservation[], momentumLabel?: string) {
@@ -422,7 +580,7 @@ export async function researchInternetPresence(lead: LeadIdentity, previous: Int
   if (domain) observations.push({ category: "website", signal: "Company website", value: domain, sourceLabel: "Company website", sourceUrl: `https://${domain}`, observedAt, confidence: "high", growthDirection: 0 });
 
   if (!isFirecrawlConfigured()) {
-    return directCompanyWebsiteResearch(lead, previous, observedAt, observations, "Firecrawl is not configured; only the official public website was checked.");
+    return searchBackedResearch(lead, previous, observedAt, observations, "Firecrawl is not configured; used the existing public-search fallback.");
   }
 
   const identity = `"${lead.business_name}" ${[lead.city, lead.state].filter(Boolean).join(" ")}`;
@@ -445,7 +603,7 @@ export async function researchInternetPresence(lead: LeadIdentity, previous: Int
     acceptedPages.set(`https://${ownDomain}/`, { url: `https://${ownDomain}/`, title: lead.business_name });
   }
   for (const item of settled) {
-    if (item.status === "rejected") { errors.push(String(item.reason)); continue; }
+    if (item.status === "rejected") { errors.push("A Firecrawl source search failed"); continue; }
     successfulSearches++;
     creditsUsed += Number(item.value.creditsUsed || 0);
     for (const result of item.value.data?.web || []) {
@@ -456,8 +614,8 @@ export async function researchInternetPresence(lead: LeadIdentity, previous: Int
   // example, expired credentials or exhausted quota). Empty successful search
   // results remain a valid, evidence-free research outcome.
   if (successfulSearches === 0) {
-    return directCompanyWebsiteResearch(lead, previous, observedAt, observations,
-      `Firecrawl search was unavailable; used the official public company website fallback. ${errors.slice(0, 2).join("; ")}`);
+    return searchBackedResearch(lead, previous, observedAt, observations,
+      "Firecrawl source search was unavailable; used the existing capped public-search fallback.");
   }
   // Search discovers candidates; full-page scrape supplies the actual evidence.
   const candidatesToScrape = [...acceptedPages.values()].sort((a, b) => Number(host(b.url) === ownDomain) - Number(host(a.url) === ownDomain)).slice(0, 5);

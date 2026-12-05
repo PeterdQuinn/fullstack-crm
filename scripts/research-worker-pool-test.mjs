@@ -10,10 +10,12 @@ assert.equal(researchClaimSize(25, 2), 2, "claim count cannot exceed workers tha
 assert.equal(researchClaimSize(25, 5), 5, "a larger approved pool remains bounded");
 assert.equal(researchClaimSize(0, 0), 1, "claims always have a valid minimum");
 const sourcedObservation = { identityScore: 70, sourceUrl: "https://example.com/careers" };
+const corroboratedObservation = { ...sourcedObservation, evidenceType: "verified" };
 assert.equal(classifyResearchQuality({ provider: "deterministic", observations: [] }), "no_evidence");
 assert.equal(classifyResearchQuality({ provider: "company_website", observations: [sourcedObservation] }), "partial");
 assert.equal(classifyResearchQuality({ provider: "firecrawl", observations: [sourcedObservation], warning: "some sources unavailable" }), "partial");
-assert.equal(classifyResearchQuality({ provider: "firecrawl", observations: [sourcedObservation] }), "complete");
+assert.equal(classifyResearchQuality({ provider: "firecrawl", observations: [sourcedObservation] }), "partial");
+assert.equal(classifyResearchQuality({ provider: "ollama", observations: [corroboratedObservation] }), "complete");
 
 let inFlight = 0;
 let maxInFlight = 0;

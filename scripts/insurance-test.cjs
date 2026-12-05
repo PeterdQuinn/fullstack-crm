@@ -25,7 +25,7 @@ function load(file) {
 (async () => {
   const types = load('lib/insurance/types.ts');
   const { prospectInput, searchInput } = load('lib/insurance/validation.ts');
-  const { searchInsurance, normalizeSources } = load('lib/insurance/search.ts');
+  const { searchInsurance, searchPublicWeb, normalizeSources } = load('lib/insurance/search.ts');
   const { insuranceDraft, refineInsuranceDraft } = load('lib/insurance/draft.ts');
   assert.equal(types.licenseAgeDays(null), null);
   assert.equal(types.licenseAgeDays('2026-02-30'), null);
@@ -43,6 +43,18 @@ function load(file) {
     fetch: async url => { calls++; return url.includes('ollama') ? { ok: false, status: 429 } : { ok: true, json: async () => ({ organic_results: [{ title: 'Example', url: 'https://example.com', content: 'Public profile' }] }) }; },
   });
   assert.equal(result.provider, 'serpapi'); assert.equal(result.sources.length, 1); assert.equal(calls, 2);
+  const bounded = await searchPublicWeb('Arizona HVAC operations', {
+    serpKey: 'test', maxResults: 2, reserve: async () => true,
+    fetch: async url => {
+      assert.match(url, /num=2/, 'the existing search request is bounded to the requested result count');
+      return { ok: true, json: async () => ({ organic_results: [
+        { title: 'One', link: 'https://one.example' }, { title: 'Two', link: 'https://two.example' },
+        { title: 'Three', link: 'https://three.example' },
+      ] }) };
+    },
+  });
+  assert.equal(bounded.sources.length, 2, 'public search results remain bounded after normalization');
+  assert.equal(bounded.provider, 'serpapi');
   calls = 0;
   await assert.rejects(() => searchInsurance({ track: 'buyers', state: 'OH', query: '' }, { serpKey: 'test', reserve: async () => false, fetch: async () => { calls++; } }));
   assert.equal(calls, 0, 'quota denial makes no network call');
