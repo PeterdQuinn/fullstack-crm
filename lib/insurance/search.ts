@@ -3,6 +3,11 @@ import { INSURANCE_STATES, safePublicUrl, type InsuranceSource, type InsuranceSt
 type SearchOptions = { track: InsuranceTrack; state: InsuranceState; query: string };
 type Provider = "serpapi" | "ollama";
 export interface SearchResult { sources: InsuranceSource[]; provider: Provider; query: string; searchedAt: string; warning?: string }
+
+// Keep transient provider faults out of the hot research loop. In particular,
+// an invalid key must not consume the shared monthly request budget once per
+// prospect during a single worker batch.
+const providerCooldownUntil = new Map<Provider, number>();
 export function insuranceQuery({ track, state, query }: SearchOptions): string {
   const territory = INSURANCE_STATES[state];
   // A query result is evidence to review, not a verified person or purchase intent.
@@ -27,40 +32,70 @@ export function normalizeSources(rows: unknown[]): InsuranceSource[] {
   return result;
 }
 
+export async function searchPublicWeb(query: string, deps: {
+  reserve: (provider: Provider) => Promise<boolean>;
+  fetch?: typeof fetch;
+  serpKey?: string;
+  ollamaKey?: string;
+  maxResults?: number;
+}): Promise<Omit<SearchResult, "query">> {
+  const request = deps.fetch || fetch;
+  const boundedResults = Math.max(1, Math.min(10, Math.floor(deps.maxResults || 10)));
+  const warnings: string[] = [];
+  const providers: Provider[] = [];
+  if (deps.ollamaKey) providers.push("ollama");
+  if (deps.serpKey) providers.push("serpapi");
+  if (!providers.length) throw new Error("No existing public search provider is configured");
+
+  for (const provider of providers) {
+    const cooldown = providerCooldownUntil.get(provider) || 0;
+    if (cooldown > Date.now()) {
+      warnings.push(`${provider} is temporarily unavailable`);
+      continue;
+    }
+    if (!await deps.reserve(provider)) { warnings.push(`${provider} monthly search limit reached`); continue; }
+    try {
+      let response: Response;
+      if (provider === "serpapi") {
+        const params = new URLSearchParams({ engine: "google", q: query, api_key: deps.serpKey!, num: String(boundedResults), hl: "en", gl: "us" });
+        response = await request(`https://serpapi.com/search.json?${params}`, { cache: "no-store", signal: AbortSignal.timeout(12000) });
+      } else {
+        response = await request("https://ollama.com/api/web_search", {
+          method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${deps.ollamaKey}` },
+          body: JSON.stringify({ query, max_results: boundedResults }), cache: "no-store", signal: AbortSignal.timeout(8000),
+        });
+      }
+      if (!response.ok) {
+        warnings.push(`${provider} returned HTTP ${response.status}`);
+        providerCooldownUntil.set(provider, Date.now() + (
+          response.status === 401 || response.status === 402 || response.status === 403 ? 60 * 60_000
+            : response.status === 429 ? 10 * 60_000 : 60_000
+        ));
+        continue;
+      }
+      const payload = await response.json();
+      if (payload.error) {
+        warnings.push(`${provider} could not complete this search`);
+        continue;
+      }
+      const rows = provider === "serpapi" ? payload.organic_results : payload.results;
+      if (rows != null && !Array.isArray(rows)) { warnings.push(`${provider} returned an invalid result`); continue; }
+      return { sources: normalizeSources(rows || []).slice(0, boundedResults), provider, searchedAt: new Date().toISOString(), ...(warnings.length ? { warning: warnings.join("; ") } : {}) };
+    } catch {
+      warnings.push(`${provider} timed out or could not be reached`);
+      providerCooldownUntil.set(provider, Date.now() + 60_000);
+    }
+  }
+  throw new Error(warnings.join("; ") || "Public search is unavailable");
+}
+
 export async function searchInsurance(options: SearchOptions, deps: {
   reserve: (provider: Provider) => Promise<boolean>;
   fetch?: typeof fetch;
   serpKey?: string;
   ollamaKey?: string;
 }): Promise<SearchResult> {
-  const request = deps.fetch || fetch;
   const query = insuranceQuery(options);
-  const warnings: string[] = [];
-  const providers: Provider[] = [];
-  if (deps.ollamaKey) providers.push("ollama");
-  if (deps.serpKey) providers.push("serpapi");
-  if (!providers.length) throw new Error("Insurance search credentials are not configured");
-  for (const provider of providers) {
-    if (!await deps.reserve(provider)) { warnings.push(`${provider} monthly search limit reached`); continue; }
-    try {
-      let response: Response;
-      if (provider === "serpapi") {
-        const params = new URLSearchParams({ engine: "google", q: query, api_key: deps.serpKey!, num: "10", hl: "en", gl: "us" });
-        response = await request(`https://serpapi.com/search.json?${params}`, { cache: "no-store", signal: AbortSignal.timeout(12000) });
-      } else {
-        response = await request("https://ollama.com/api/web_search", {
-          method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${deps.ollamaKey}` },
-          body: JSON.stringify({ query, max_results: 10 }), cache: "no-store", signal: AbortSignal.timeout(8000),
-        });
-      }
-      // Never propagate provider bodies or request URLs: they can contain secrets.
-      if (!response.ok) { warnings.push(`${provider} returned HTTP ${response.status}`); continue; }
-      const payload = await response.json();
-      if (payload.error) { warnings.push(`${provider} could not complete this search`); continue; }
-      const rows = provider === "serpapi" ? payload.organic_results : payload.results;
-      if (rows != null && !Array.isArray(rows)) { warnings.push(`${provider} returned an invalid result`); continue; }
-      return { sources: normalizeSources(rows || []), provider, query, searchedAt: new Date().toISOString(), ...(warnings.length ? { warning: warnings.join("; ") } : {}) };
-    } catch { warnings.push(`${provider} timed out or could not be reached`); }
-  }
-  throw new Error(warnings.join("; ") || "Insurance search is unavailable");
+  const result = await searchPublicWeb(query, deps);
+  return { ...result, query };
 }

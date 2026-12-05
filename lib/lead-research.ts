@@ -95,7 +95,7 @@ export function operationalResearchSummary(observations: InternetObservation[]) 
 }
 
 function researchQualityWarning(quality: "complete" | "partial" | "no_evidence", providerWarning?: string) {
-  if (providerWarning) return "Some research sources were unavailable; persisted evidence is partial.";
+  if (providerWarning) return providerWarning.replace(/[\r\n]+/g, " ").slice(0, 600);
   if (quality === "no_evidence") return "No identity-matched public evidence was persisted for this research run.";
   if (quality === "partial") return "Research used the business website fallback; wider source coverage was unavailable.";
   return null;
