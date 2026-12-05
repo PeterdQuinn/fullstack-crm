@@ -243,7 +243,17 @@ async function firecrawl(path: string, body: Record<string, unknown>) {
 }
 
 function host(website?: string | null): string {
-  try { return new URL(/^https?:\/\//i.test(website || "") ? website! : `https://${website}`).hostname.replace(/^www\./, ""); }
+  const candidate = String(website || "").trim();
+  // Imports commonly encode absent websites as text. Treat these as missing;
+  // URL() accepts `https://null`, which otherwise creates false company-site
+  // observations and can make unrelated results appear domain-matched.
+  if (!candidate || /^(?:null|undefined|n\/?a|none|unknown|-)$/i.test(candidate)) return "";
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(candidate) ? candidate : `https://${candidate}`);
+    const hostname = parsed.hostname.toLowerCase().replace(/^www\./, "").replace(/\.$/, "");
+    if (!hostname || hostname === "null" || hostname === "undefined" || !hostname.includes(".")) return "";
+    return hostname;
+  }
   catch { return ""; }
 }
 
@@ -393,7 +403,7 @@ export function scoreInternetIntelligence(observations: InternetObservation[], l
   const reviewGrowth = previousReviews != null ? reviewCount - previousReviews : 0;
   const footprintScore = Math.max(0, Math.min(100,
     categories.size * 8 + Math.min(20, Math.round(Math.log10(reviewCount + 1) * 8)) +
-    (lead.website ? 12 : 0) + (lead.technologies ? 8 : 0) + observations.length));
+    (host(lead.website) ? 12 : 0) + (lead.technologies ? 8 : 0) + observations.length));
   const momentumScore = Math.max(-100, Math.min(100,
     positive * 12 - negative * 18 + Math.min(25, Math.max(-25, reviewGrowth)) +
     (categories.has("hiring") ? 12 : 0) + (categories.has("expansion") ? 15 : 0) +

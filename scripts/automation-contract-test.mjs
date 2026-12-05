@@ -186,6 +186,26 @@ const rejectedIdentity = internetIntelligence.identityMatch(
   { title: "Example Plumbing", description: "A company in Boston MA", url: "https://example.org" },
 );
 check("internet research accepts matched companies and rejects namesakes", matchedIdentity.accepted && matchedIdentity.score >= 40 && !rejectedIdentity.accepted);
+const placeholderWebsiteIdentity = internetIntelligence.identityMatch(
+  { business_name: "Unrelated Arizona Business", website: "null" },
+  { title: "Null Research Result", description: "No matching company details", url: "https://null/" },
+);
+const placeholderWebsiteScore = internetIntelligence.scoreInternetIntelligence([], {
+  business_name: "No Website LLC", website: "null",
+});
+check("placeholder website values cannot create domain matches or footprint score", !placeholderWebsiteIdentity.accepted && placeholderWebsiteScore.footprintScore === 0);
+let placeholderResearch = null;
+try {
+  for (const name of firecrawlEnvNames) delete process.env[name];
+  placeholderResearch = await internetIntelligence.researchInternetPresence({ business_name: "No Website LLC", website: "null" });
+} finally {
+  for (const name of firecrawlEnvNames) {
+    if (originalFirecrawlEnv[name] === undefined) delete process.env[name];
+    else process.env[name] = originalFirecrawlEnv[name];
+  }
+}
+check("placeholder website research never persists a synthetic https://null source", placeholderResearch?.provider === "deterministic"
+  && !placeholderResearch.observations.some(item => item.sourceUrl === "https://null" || item.value === "null"));
 const corroborated = internetIntelligence.corroborateObservations([
   { category: "hiring", signal: "Hiring activity", value: "Hiring technicians", sourceLabel: "Careers", sourceUrl: "https://example.com/careers", observedAt: new Date().toISOString(), confidence: "medium", growthDirection: 1 },
   { category: "hiring", signal: "Hiring activity", value: "Technician openings", sourceLabel: "Jobs", sourceUrl: "https://jobs.example.org/example", observedAt: new Date().toISOString(), confidence: "medium", growthDirection: 1 },
