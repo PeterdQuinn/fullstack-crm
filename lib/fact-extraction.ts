@@ -8,7 +8,8 @@ import { getChain, runChainJson } from "@/lib/ai-providers";
 // whether a sentence states a fact *about this specific business* is a reading
 // comprehension problem, not a pattern-matching one.
 
-export const OUTREACH_FACT_SIGNAL = "Outreach fact (LLM verified)";
+export const OUTREACH_FACT_SIGNAL = "AI-extracted source fact";
+export const LEGACY_OUTREACH_FACT_SIGNAL = "Outreach fact (LLM verified)";
 
 export type FactCategory = "hiring" | "expansion" | "advertising" | "technology" | "reputation" | "news";
 

@@ -9,6 +9,7 @@ import { MANUAL_SEND_CAP } from "@/lib/email-sequence";
 import { phoenixDayStartIso } from "@/lib/lead-stats";
 import { verifiedOutreachDetail } from "@/lib/internet-intelligence";
 import { hasSourcedOperationalNeed } from "@/lib/acquisition-qualification";
+import { LEGACY_OUTREACH_FACT_SIGNAL, OUTREACH_FACT_SIGNAL } from "@/lib/fact-extraction";
 
 // force-dynamic alone isn't enough — Next also caches the fetch() supabase-js
 // makes to PostgREST, so the queue would serve a stale snapshot (e.g. 0 ready
@@ -137,7 +138,7 @@ export async function GET(request: Request) {
         bodyText: email.bodyText,
         copyText: email.copyText,
         researchEvidence: verifiedDetail ? observations
-          .filter((item: any) => item.signal === "Outreach fact (LLM verified)" && item.value === verifiedDetail)
+          .filter((item: any) => [OUTREACH_FACT_SIGNAL, LEGACY_OUTREACH_FACT_SIGNAL].includes(item.signal) && item.value === verifiedDetail)
           .flatMap((item: any) => {
             try {
               const source = new URL(item.sourceUrl);

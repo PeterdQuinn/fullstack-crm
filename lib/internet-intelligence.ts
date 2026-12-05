@@ -1,4 +1,4 @@
-import { extractOutreachFact, OUTREACH_FACT_SIGNAL } from "@/lib/fact-extraction";
+import { extractOutreachFact, LEGACY_OUTREACH_FACT_SIGNAL, OUTREACH_FACT_SIGNAL } from "@/lib/fact-extraction";
 import { lookup } from "node:dns/promises";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
@@ -64,7 +64,7 @@ const POSITIVE = /\b(hiring|join our team|now hiring|opened|opening|new location
 const NEGATIVE = /\b(closed|closing|bankruptcy|revoked|suspended|expired|layoff|downsizing|out of business)\b/i;
 const ADVERTISING = /\b(ad library|sponsored|google ads|meta pixel|facebook pixel|callrail|campaign|advertis(?:e|ing))\b/i;
 const TECHNOLOGY = /\b(servicetitan|housecall pro|jobber|fieldedge|callrail|online booking|schedule online|live chat|financing)\b/i;
-const HIRING = /\b(hiring|jobs?|careers?|technician|installer|dispatcher|comfort advisor|sales representative)\b/i;
+const HIRING = /\b(?:we(?:['’]re| are) hiring|now hiring|actively hiring|join (?:our|the) team|job openings?|open (?:positions?|roles?)|positions? available|roles? available|careers page|careers at|help wanted|(?:electricians?|technicians?|installers?|dispatchers?|comfort advisors?|sales representatives?) (?:wanted|needed)|apply (?:now|today))\b/i;
 const EXPANSION = /\b(new location|opened|opening|expanding|expansion|now serving|second location|branch)\b/i;
 const SIGNAL_PATTERNS: Array<{ category: InternetSignalCategory; signal: string; pattern: RegExp; direction: -1 | 0 | 1 }> = [
   { category: "hiring", signal: "Hiring activity", pattern: HIRING, direction: 1 },
@@ -485,7 +485,7 @@ function categoryFor(text: string, url: string): InternetSignalCategory {
   return "news";
 }
 
-function observationsFromPage(lead: LeadIdentity, result: FirecrawlResult, observedAt: string): InternetObservation[] {
+export function observationsFromPage(lead: LeadIdentity, result: FirecrawlResult, observedAt: string): InternetObservation[] {
   if (!result.url) return [];
   const content = `${result.title || ""}. ${result.description || ""} ${result.markdown || ""}`.replace(/\s+/g, " ").trim();
   if (!content) return [];
@@ -549,7 +549,7 @@ export function usableOutreachDetail(value: string | undefined): boolean {
 // directory listing titles and the company's own slogans, all of which read as
 // proof that nobody actually looked. The sentence gate still applies on top.
 export function verifiedOutreachDetail(observations: InternetObservation[]): string | undefined {
-  const facts = observations.filter((item) => item.signal === OUTREACH_FACT_SIGNAL && usableOutreachDetail(item.value));
+  const facts = observations.filter((item) => [OUTREACH_FACT_SIGNAL, LEGACY_OUTREACH_FACT_SIGNAL].includes(item.signal) && usableOutreachDetail(item.value));
   return facts.find((item) => item.growthDirection > 0)?.value || facts[0]?.value;
 }
 

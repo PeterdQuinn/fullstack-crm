@@ -214,6 +214,18 @@ const placeholderWebsiteScore = internetIntelligence.scoreInternetIntelligence([
   business_name: "No Website LLC", website: "null",
 });
 check("placeholder website values cannot create domain matches or footprint score", !placeholderWebsiteIdentity.accepted && placeholderWebsiteScore.footprintScore === 0);
+const noisyHiringPage = internetIntelligence.observationsFromPage(
+  { business_name: "Colter Electric", website: "colterelectricllc.com", city: "Mesa", state: "AZ" },
+  { url: "https://colterelectricllc.com/", title: "Colter Electric", markdown: "No Job To Big And Small! A customer said they did an awesome job with our additional outlets." },
+  new Date().toISOString(),
+);
+const realHiringPage = internetIntelligence.observationsFromPage(
+  { business_name: "Colter Electric", website: "colterelectricllc.com", city: "Mesa", state: "AZ" },
+  { url: "https://colterelectricllc.com/careers", title: "Colter Electric Careers", markdown: "We are hiring licensed electricians in Mesa. Qualified applicants can apply today." },
+  new Date().toISOString(),
+);
+check("generic job wording and customer reviews do not become hiring evidence",
+  !noisyHiringPage.some(item => item.category === "hiring") && realHiringPage.some(item => item.category === "hiring"));
 let placeholderResearch = null;
 try {
   for (const name of providerEnvNames) delete process.env[name];
@@ -592,7 +604,7 @@ check("email workspace sends only the selected lead", emailWorkspace.includes("l
 check("email workspace has focused responsive tabs", emailWorkspace.includes('type Tab = "message" | "research" | "history"') && emailWorkspace.includes("lg:grid-cols"));
 check("email workspace shows manual send capacity", emailQueueRoute.includes("MANUAL_SEND_CAP") && emailQueueRoute.includes("remaining"));
 check("owner approval queue supports a bounded read-only limit", emailQueueRoute.includes("request.url") && emailQueueRoute.includes("Math.min(requestedLimit, 25)"));
-check("queue exposes only source-backed extracted outreach facts", emailQueueRoute.includes('item.signal === "Outreach fact (LLM verified)"') && emailQueueRoute.includes("researchEvidence"));
+check("queue exposes source-backed facts with legacy signal compatibility", emailQueueRoute.includes("OUTREACH_FACT_SIGNAL") && emailQueueRoute.includes("LEGACY_OUTREACH_FACT_SIGNAL") && emailQueueRoute.includes("researchEvidence"));
 check("sales-opportunity export applies the existing sourced-operational-need gate", emailQueueRoute.includes("hasSourcedOperationalNeed(lead, summary || {})") && emailQueueRoute.includes("qualificationEvidence.length > 0") && emailQueueRoute.includes('query.get("qualifiedOnly") === "true"') && emailQueueRoute.includes("rendered.filter((lead: any) => lead.opportunityQualified)"));
 check("email workspace actions are allowlisted", emailQueueAction.includes("ACTIONS.includes") && emailQueueAction.includes("do_not_contact"));
 const researchCenter = read("app/crm/dm-queue/page.tsx");
