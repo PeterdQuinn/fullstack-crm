@@ -1,4 +1,8 @@
 import { extractOutreachFact, OUTREACH_FACT_SIGNAL } from "@/lib/fact-extraction";
+import { lookup } from "node:dns/promises";
+import { request as httpsRequest } from "node:https";
+import { isIP } from "node:net";
+import { load as loadHtml } from "cheerio";
 
 export type InternetSignalCategory =
   | "reputation" | "hiring" | "expansion" | "advertising"
@@ -28,7 +32,7 @@ export interface InternetIntelligence {
   summary: string;
   observations: InternetObservation[];
   creditsUsed: number;
-  provider: "firecrawl" | "deterministic";
+  provider: "firecrawl" | "company_website" | "deterministic";
   warning?: string;
 }
 
@@ -46,6 +50,9 @@ type LeadIdentity = {
 };
 
 type FirecrawlResult = { title?: string; description?: string; url?: string; markdown?: string };
+
+let firecrawlCooldownUntil = 0;
+let firecrawlCooldownReason = "";
 
 const POSITIVE = /\b(hiring|join our team|now hiring|opened|opening|new location|expanding|expansion|growing|growth|serving more|acquired|acquisition|award|fastest.growing)\b/i;
 const NEGATIVE = /\b(closed|closing|bankruptcy|revoked|suspended|expired|layoff|downsizing|out of business)\b/i;
@@ -65,16 +72,151 @@ const SIGNAL_PATTERNS: Array<{ category: InternetSignalCategory; signal: string;
 ];
 
 function keys(): string[] {
-  return [process.env.FIRECRAWL_API_KEY, process.env.FIRE_CRAWL_API_KEY, process.env.FIRECRAWL_API_KEYS, process.env.FIRECRAWL_KEY]
+  return [...new Set([process.env.FIRECRAWL_API_KEY, process.env.FIRE_CRAWL_API_KEY, process.env.FIRECRAWL_API_KEYS, process.env.FIRECRAWL_KEY]
     .flatMap((value) => String(value || "").split(/[\s,]+/))
-    .map((value) => value.trim()).filter(Boolean);
+    .map((value) => value.trim()).filter(Boolean))];
 }
 
 export function isFirecrawlConfigured(): boolean { return keys().length > 0; }
 
+export function isPublicIpv4(address: string) {
+  const parts = address.split(".").map(Number);
+  if (parts.length !== 4 || parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) return false;
+  const [a, b, c] = parts;
+  return !(a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
+    || (a === 192 && b === 0 && c === 0) || (a === 192 && b === 0 && c === 2)
+    || (a === 198 && (b === 18 || b === 19)) || (a === 198 && b === 51 && c === 100)
+    || (a === 203 && b === 0 && c === 113) || a >= 224);
+}
+
+function websiteUrl(input: string, rootHost: string) {
+  const parsed = new URL(input);
+  const normalizedHost = parsed.hostname.toLowerCase().replace(/^www\./, "");
+  if (parsed.protocol !== "https:" || normalizedHost !== rootHost || parsed.username || parsed.password
+    || parsed.port || parsed.hash) throw new Error("Website URL is outside the approved public company domain");
+  parsed.hash = "";
+  return parsed;
+}
+
+async function fetchCompanyHtml(input: string, rootHost: string, redirects = 0): Promise<{ url: string; html: string } | null> {
+  const url = websiteUrl(input, rootHost);
+  if (isIP(url.hostname)) throw new Error("IP-literal websites are not eligible for research");
+  const addresses = await lookup(url.hostname, { family: 4, all: true, verbatim: true });
+  if (!addresses.length || addresses.some(item => !isPublicIpv4(item.address))) {
+    throw new Error("Website DNS did not resolve exclusively to public IPv4 addresses");
+  }
+  const selected = addresses[0];
+  return new Promise((resolve, reject) => {
+    const request = httpsRequest({
+      hostname: url.hostname, servername: url.hostname, method: "GET", path: `${url.pathname}${url.search}`,
+      headers: { Accept: "text/html,application/xhtml+xml", "User-Agent": "FullStackPublicResearch/1.0" },
+      lookup: (_hostname, _options, callback) => callback(null, selected.address, 4),
+      timeout: 8000,
+    }, response => {
+      const status = response.statusCode ?? 0;
+      if ([301, 302, 303, 307, 308].includes(status)) {
+        const location = response.headers.location;
+        response.resume();
+        if (!location || redirects >= 3) return resolve(null);
+        let next: URL;
+        try { next = new URL(location, url); websiteUrl(next.href, rootHost); }
+        catch { return reject(new Error("Company website redirect was outside the approved domain")); }
+        return resolve(fetchCompanyHtml(next.href, rootHost, redirects + 1));
+      }
+      const contentType = String(response.headers["content-type"] || "").toLowerCase();
+      if (status < 200 || status >= 300 || !/^(text\/html|application\/xhtml\+xml)(?:;|$)/.test(contentType)) {
+        response.resume(); return resolve(null);
+      }
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      response.on("data", (chunk: Buffer | string) => {
+        const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        bytes += value.length;
+        if (bytes > 1_000_000) { request.destroy(new Error("Company website page exceeded the 1 MB research limit")); return; }
+        chunks.push(value);
+      });
+      response.on("end", () => resolve({ url: url.href, html: Buffer.concat(chunks).toString("utf8") }));
+      response.on("error", reject);
+    });
+    request.on("timeout", () => request.destroy(new Error("Company website request timed out")));
+    request.on("error", reject);
+    request.end();
+  });
+}
+
+async function directCompanyWebsiteResearch(lead: LeadIdentity, previous: InternetObservation[], observedAt: string,
+  baseline: InternetObservation[], warning?: string): Promise<InternetIntelligence> {
+  const rootHost = host(lead.website);
+  const pages: FirecrawlResult[] = [];
+  const errors: string[] = [];
+  if (rootHost) {
+    try {
+      const first = await fetchCompanyHtml(`https://${rootHost}/`, rootHost);
+      if (first) {
+        const $ = loadHtml(first.html);
+        const title = $("title").first().text().trim();
+        const description = $("meta[name='description']").attr("content")?.trim() || "";
+        $("script,style,nav,footer,header,svg,noscript,iframe").remove();
+        const markdown = $("body").text().replace(/\s+/g, " ").trim().slice(0, 20_000);
+        const rootPage = { url: first.url, title, description, markdown };
+        const identity = identityMatch(lead, rootPage);
+        const identityConfirmed = identity.reasons.some(reason => ["business name", "phone", "address", "owner"].includes(reason));
+        if (!identityConfirmed) {
+          errors.push("The public website did not independently confirm this business identity");
+        } else {
+          pages.push(rootPage);
+
+          const candidates = new Map<string, number>();
+          $("a[href]").each((_index, anchor) => {
+            try {
+              const target = new URL($(anchor).attr("href") || "", first.url);
+              websiteUrl(target.href, rootHost);
+              if (!/^\/(?:about|services?|careers?|jobs?|locations?|contact|our-team|team|financing|schedule|booking)(?:\/|$)/i.test(target.pathname)) return;
+              candidates.set(target.href, (candidates.get(target.href) ?? 0) + 1);
+            } catch { /* Ignore off-domain, unsafe, and malformed links. */ }
+          });
+          const links = [...candidates.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([href]) => href);
+          const results = await Promise.allSettled(links.map(link => fetchCompanyHtml(link, rootHost)));
+          for (const result of results) {
+            if (result.status === "rejected") { errors.push("A same-domain company page could not be safely retrieved"); continue; }
+            if (!result.value) continue;
+            const $page = loadHtml(result.value.html);
+            const pageTitle = $page("title").first().text().trim();
+            const pageDescription = $page("meta[name='description']").attr("content")?.trim() || "";
+            $page("script,style,nav,footer,header,svg,noscript,iframe").remove();
+            pages.push({ url: result.value.url, title: pageTitle, description: pageDescription,
+              markdown: $page("body").text().replace(/\s+/g, " ").trim().slice(0, 20_000) });
+          }
+        }
+      }
+    } catch {
+      errors.push("The official company website could not be safely retrieved");
+    }
+  }
+  const observations = [...baseline];
+  for (const page of pages) observations.push(...observationsFromPage(lead, page, observedAt));
+  try {
+    const extracted = await extractOutreachFact(lead, pages.map(page => ({ url: page.url!, markdown: `${page.title || ""}. ${page.description || ""} ${page.markdown || ""}` })));
+    if (extracted) observations.push({ category: extracted.category as InternetSignalCategory, signal: OUTREACH_FACT_SIGNAL,
+      value: extracted.fact, sourceLabel: `Verified by ${extracted.provider}`, sourceUrl: extracted.sourceUrl,
+      observedAt, confidence: "high", growthDirection: extracted.growthDirection });
+  } catch { errors.push("Evidence-based outreach extraction was unavailable"); }
+  const unique = corroborateObservations([...new Map(observations.map(item => [`${item.category}:${item.sourceUrl}:${item.signal}:${item.value}`, item])).values()]);
+  const scores = scoreInternetIntelligence(unique, lead, previous);
+  const finalWarning = [warning, ...errors].filter(Boolean).join("; ") || undefined;
+  return { ...scores, observations: unique, creditsUsed: 0, provider: pages.length ? "company_website" : "deterministic",
+    summary: pages.length ? `Public company website reviewed: ${pages.length} page(s).` : "No public company website evidence was retrieved; no business need is inferred.",
+    warning: finalWarning };
+}
+
 async function firecrawl(path: string, body: Record<string, unknown>) {
+  if (Date.now() < firecrawlCooldownUntil) {
+    throw new Error(`Firecrawl provider cooldown is active (${firecrawlCooldownReason || "temporarily unavailable"})`);
+  }
   const available = keys();
   let lastError = "Firecrawl is not configured";
+  let cooldownMs = 0;
   for (const key of available) {
     try {
       const response = await fetch(`https://api.firecrawl.dev/v2/${path}`, {
@@ -86,8 +228,16 @@ async function firecrawl(path: string, body: Record<string, unknown>) {
       const payload = await response.json().catch(() => ({}));
       if (response.ok && payload.success !== false) return payload;
       lastError = `Firecrawl ${response.status}: ${payload.error || "request failed"}`;
+      if (response.status === 401 || response.status === 403) cooldownMs = Math.max(cooldownMs, 60 * 60_000);
+      else if (response.status === 402) cooldownMs = Math.max(cooldownMs, 60 * 60_000);
+      else if (response.status === 429) cooldownMs = Math.max(cooldownMs, 10 * 60_000);
+      else cooldownMs = Math.max(cooldownMs, 60_000);
       if (response.status !== 401 && response.status !== 402 && response.status !== 429) break;
-    } catch (error) { lastError = error instanceof Error ? error.message : String(error); }
+    } catch { lastError = "Firecrawl transport failed"; cooldownMs = Math.max(cooldownMs, 60_000); }
+  }
+  if (cooldownMs) {
+    firecrawlCooldownUntil = Date.now() + cooldownMs;
+    firecrawlCooldownReason = cooldownMs >= 60 * 60_000 ? "authorization or quota failure" : "provider or network failure";
   }
   throw new Error(lastError);
 }
@@ -261,8 +411,7 @@ export async function researchInternetPresence(lead: LeadIdentity, previous: Int
   if (domain) observations.push({ category: "website", signal: "Company website", value: domain, sourceLabel: "Company website", sourceUrl: `https://${domain}`, observedAt, confidence: "high", growthDirection: 0 });
 
   if (!isFirecrawlConfigured()) {
-    const scores = scoreInternetIntelligence(observations, lead, previous);
-    return { ...scores, summary: "Baseline signals recorded; configure FIRECRAWL_API_KEY for broad internet research.", observations, creditsUsed: 0, provider: "deterministic", warning: "Firecrawl API key is not available to this runtime." };
+    return directCompanyWebsiteResearch(lead, previous, observedAt, observations, "Firecrawl is not configured; only the official public website was checked.");
   }
 
   const identity = `"${lead.business_name}" ${[lead.city, lead.state].filter(Boolean).join(" ")}`;
@@ -296,7 +445,8 @@ export async function researchInternetPresence(lead: LeadIdentity, previous: Int
   // example, expired credentials or exhausted quota). Empty successful search
   // results remain a valid, evidence-free research outcome.
   if (successfulSearches === 0) {
-    throw new Error(`All ${queries.length} Firecrawl searches failed: ${errors.slice(0, 2).join("; ") || "provider returned no successful responses"}`);
+    return directCompanyWebsiteResearch(lead, previous, observedAt, observations,
+      `Firecrawl search was unavailable; used the official public company website fallback. ${errors.slice(0, 2).join("; ")}`);
   }
   // Search discovers candidates; full-page scrape supplies the actual evidence.
   const candidatesToScrape = [...acceptedPages.values()].sort((a, b) => Number(host(b.url) === ownDomain) - Number(host(a.url) === ownDomain)).slice(0, 5);

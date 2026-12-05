@@ -1,6 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
-import { researchInternetPresence, isFirecrawlConfigured, type InternetObservation } from "@/lib/internet-intelligence";
+import { researchInternetPresence, type InternetObservation } from "@/lib/internet-intelligence";
 import { mapWithConcurrency, researchClaimSize, researchPoolSize } from "@/lib/research-worker-pool.mjs";
+import { classifyResearchQuality } from "@/lib/research-quality.mjs";
 
 // Automated internet research for leads heading into outreach.
 //
@@ -18,6 +19,8 @@ const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env
 export type ResearchResult = {
   processed: number;
   researched: number;
+  partial: number;
+  noEvidence: number;
   observations: number;
   creditsUsed: number;
   errors: string[];
@@ -91,6 +94,35 @@ export function operationalResearchSummary(observations: InternetObservation[]) 
     : "No specific public operational signal established; ask an open discovery question before assigning a need.";
 }
 
+function researchQualityWarning(quality: "complete" | "partial" | "no_evidence", providerWarning?: string) {
+  if (providerWarning) return "Some research sources were unavailable; persisted evidence is partial.";
+  if (quality === "no_evidence") return "No identity-matched public evidence was persisted for this research run.";
+  if (quality === "partial") return "Research used the business website fallback; wider source coverage was unavailable.";
+  return null;
+}
+
+export function buildResearchQualityFacts(
+  leadId: string,
+  quality: "complete" | "partial" | "no_evidence",
+  warning: string | null,
+  researchedAt = new Date().toISOString(),
+  evidenceCount = 0,
+): ResearchFactRow[] {
+  const certainty: ResearchFactRow["certainty"] = quality === "complete" ? "verified" : quality === "partial" ? "single_source" : "not_found";
+  const facts: ResearchFactRow[] = [{
+    lead_id: leadId, field_name: "research_evidence_quality", label: "Research evidence quality",
+    field_value: quality, certainty, source_label: "Persisted Legion research run", source_url: null,
+    source_count: evidenceCount, researched_at: researchedAt,
+  }];
+  if (warning) facts.push({
+    lead_id: leadId, field_name: "research_evidence_warning", label: "Research coverage note",
+    field_value: warning, certainty: quality === "no_evidence" ? "not_found" : "single_source",
+    source_label: "Persisted Legion research run", source_url: null, source_count: evidenceCount,
+    researched_at: researchedAt,
+  });
+  return facts;
+}
+
 export function dedupeResearchCandidates<T extends { business_name?: string | null; website?: string | null; city?: string | null; state?: string | null }>(leads: T[]) {
   const normalized = (value: unknown) => String(value || "").toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[^a-z0-9]/g, "");
   const seen = new Set<string>();
@@ -136,14 +168,7 @@ async function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
 }
 
 export async function researchLeadsBatch(batchSize = 2, deadlineMs = 100_000, forceRefresh = false): Promise<ResearchResult> {
-  const result: ResearchResult = { processed: 0, researched: 0, observations: 0, creditsUsed: 0, errors: [] };
-
-  // A missing key must fail loudly. Silently producing no evidence is exactly
-  // how this pipeline stayed broken through 352 sends.
-  if (!isFirecrawlConfigured()) {
-    result.errors.push("Firecrawl API key is not available to this runtime; no internet evidence can be gathered");
-    return result;
-  }
+  const result: ResearchResult = { processed: 0, researched: 0, partial: 0, noEvidence: 0, observations: 0, creditsUsed: 0, errors: [] };
 
   // The screening RPC is the persistent queue and is the only entry point to
   // this bounded, provider-backed stage. It applies row locks so simultaneous
@@ -204,6 +229,7 @@ export async function researchLeadsBatch(batchSize = 2, deadlineMs = 100_000, fo
       );
 
       const researchedAt = new Date().toISOString();
+      const researchQuality = classifyResearchQuality(internet);
 
       if (internet.observations.length) {
         const { error: saveError } = await supabase.from("lead_internet_observations").insert(
@@ -220,7 +246,12 @@ export async function researchLeadsBatch(batchSize = 2, deadlineMs = 100_000, fo
         result.observations += internet.observations.length;
       }
 
-      const facts = buildOperationalResearchFacts(lead, internet.observations, researchedAt);
+      const qualityWarning = researchQualityWarning(researchQuality, internet.warning);
+      const facts = [
+        ...buildOperationalResearchFacts(lead, internet.observations, researchedAt),
+        ...buildResearchQualityFacts(lead.id, researchQuality, qualityWarning, researchedAt,
+          internet.observations.filter(item => (item.identityScore ?? 0) >= 40).length),
+      ];
       const { error: factsError } = await supabase.from("lead_research_facts").upsert(facts, { onConflict: "lead_id,field_name" });
       if (factsError) throw new Error(`Research findings were gathered but not saved: ${factsError.message}`);
 
@@ -238,6 +269,8 @@ export async function researchLeadsBatch(batchSize = 2, deadlineMs = 100_000, fo
 
       result.creditsUsed += internet.creditsUsed;
       result.researched++;
+      if (researchQuality === "partial") result.partial++;
+      if (researchQuality === "no_evidence") result.noEvidence++;
     } catch (err) {
       const { error: finishError } = await supabase.rpc("finish_prospect_research", {
         p_lead_id: lead.id, p_outcome: "failed",

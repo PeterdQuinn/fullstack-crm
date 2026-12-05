@@ -17,6 +17,7 @@ interface Summary {
   updated_at?: string;
 }
 interface Source { label: string; url: string; }
+type ResearchQuality = "complete" | "partial" | "no_evidence";
 interface ResearchFact {
   field_name: string; label: string; value?: string | null;
   certainty: "verified" | "single_source" | "ai_inference" | "not_found";
@@ -30,6 +31,7 @@ interface Lead {
   short_description?: string; technologies?: string; current_software?: string;
   monthly_spend_estimate?: string; google_rating?: number; google_review_count?: number;
   ai_summary?: Summary | null; sources: Source[]; research_facts: ResearchFact[];
+  research_quality?: ResearchQuality; research_warning?: string | null;
   evidence_storage_ready?: boolean;
 }
 type Tab = "facts" | "weaknesses" | "sources";
@@ -81,7 +83,7 @@ export default function ResearchCenterPage() {
       const response = await fetch("/api/crm/research-center", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ leadId: selected.id, action, researchReviewed }) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Research action failed");
-      setNotice(action === "research" ? `AI research completed for ${selected.business_name}` : `${selected.business_name} moved successfully`);
+      setNotice(action === "research" ? `Research run finished for ${selected.business_name}; persisted result: ${data.researchQuality || "unverified"}.` : `${selected.business_name} moved successfully`);
       if (data.warning) setError(data.warning);
       if (walkthrough && action === "research") setWalkStep(4);
       setSelectedId(action === "research" ? selected.id : null);
@@ -112,6 +114,7 @@ export default function ResearchCenterPage() {
       {notice && <div className="mt-3 flex gap-2 rounded-lg border border-brand/20 bg-brand-light p-3 text-sm font-medium text-brand-dark"><CheckCircle2 size={19} />{notice}</div>}{error && <div className="mt-3 flex gap-2 rounded-lg border border-status-lost/20 bg-status-lost/10 p-3 text-sm font-medium text-status-lost"><AlertTriangle size={19} />{error}</div>}
     </div>
 
+    {selected && <div className={`mx-auto mt-4 max-w-7xl rounded-lg border p-4 text-sm ${selected.research_quality === "complete" ? "border-brand/20 bg-brand-light text-brand-dark" : "border-status-warm/20 bg-status-warm/10 text-status-warm"}`}><strong>Research evidence: {selected.research_quality === "complete" ? "Complete" : selected.research_quality === "partial" ? "Partial" : "No identity-matched evidence"}</strong>{selected.research_warning && <span className="ml-2">{selected.research_warning}</span>}<span className="ml-2 text-xs">Queue completion means a run finished; this records whether sourced evidence was persisted.</span></div>}
     <main className="mx-auto grid max-w-7xl gap-5 p-4 sm:p-6 lg:grid-cols-[340px_minmax(0,1fr)]">
       <aside className={`${selected ? "hidden lg:block" : "block"} rounded-xl border border-gray-200 bg-white shadow-sm`}><div className="border-b border-gray-200 p-3"><div className="relative"><Search className="absolute left-3 top-3 text-gray-400" size={18} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search research leads" className="min-h-[44px] w-full rounded-lg border border-gray-300 pl-10 pr-3 text-sm outline-none focus:border-brand/20" /></div><div className="mt-2 text-xs font-semibold text-gray-500">{filtered.length} businesses waiting</div></div><div className="max-h-[calc(100vh-240px)] overflow-y-auto p-2">{loading ? <p className="p-4 text-sm text-gray-500">Loading research...</p> : filtered.length === 0 ? <p className="p-4 text-sm text-gray-500">No businesses waiting for research</p> : filtered.map((lead) => <button key={lead.id} onClick={() => { setSelectedId(lead.id); setTab("facts"); if (walkthrough) setWalkStep(3); }} className={`mb-2 w-full rounded-lg border p-3 text-left ${lead.id === selectedId ? "border-brand/20 bg-brand-light" : "border-transparent bg-gray-50 hover:border-gray-300"}`}><div className="flex items-start justify-between gap-2"><div className="font-semibold">{lead.business_name}</div>{lead.ai_summary?.lead_score != null && <span className="rounded-full bg-brand-light px-2 py-0.5 text-xs font-bold text-brand-dark">{lead.ai_summary.lead_score}</span>}</div><div className="mt-1 text-sm text-gray-600">{[lead.city, lead.state].filter(Boolean).join(", ") || "Location not recorded"}</div><div className="mt-2 text-xs font-semibold text-gray-500">{clean(lead.status)}</div></button>)}</div></aside>
 
