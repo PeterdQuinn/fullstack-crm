@@ -53,6 +53,7 @@ fs.writeFileSync(
         "lib/hvac-signals.ts",
         "lib/contact-basis.ts",
         "lib/server-app-origin.ts",
+        "lib/pinned-public-lookup.ts",
       ],
     },
     null,
@@ -117,6 +118,14 @@ function check(name, condition) {
   if (condition) { passed++; console.log(`  PASS  ${name}`); }
   else { failed++; console.error(`  FAIL  ${name}`); }
 }
+
+const pinnedLookup = await import(`file://${path.join(out, "pinned-public-lookup.js")}`);
+pinnedLookup.pinnedPublicLookup("93.184.216.34")("example.com", { all: true }, (error, addresses) => {
+  check("pinned public lookup returns the current Node all-address result shape", error === null && JSON.stringify(addresses) === JSON.stringify([{ address: "93.184.216.34", family: 4 }]));
+});
+pinnedLookup.pinnedPublicLookup("93.184.216.34")("example.com", { all: false }, (error, address, family) => {
+  check("pinned public lookup preserves the single-address overload", error === null && address === "93.184.216.34" && family === 4);
+});
 
 check("valid prospect email accepted", emailValidation.looksLikeRealEmail("owner@hvaccompany.com"));
 for (const bad of ["logo@2x.png", "no-reply@example.com", "a@sentry.io", "x@gmail.com%20"]) {
@@ -571,6 +580,8 @@ const emailQueueAction = read("app/api/email/queue-action/route.ts");
 check("email workspace sends only the selected lead", emailWorkspace.includes("leadId: selected.id") && emailWorkspace.includes("/api/email/send-batch"));
 check("email workspace has focused responsive tabs", emailWorkspace.includes('type Tab = "message" | "research" | "history"') && emailWorkspace.includes("lg:grid-cols"));
 check("email workspace shows manual send capacity", emailQueueRoute.includes("MANUAL_SEND_CAP") && emailQueueRoute.includes("remaining"));
+check("owner approval queue supports a bounded read-only limit", emailQueueRoute.includes("request.url") && emailQueueRoute.includes("Math.min(requestedLimit, 25)"));
+check("queue exposes only source-backed extracted outreach facts", emailQueueRoute.includes('item.signal === "Outreach fact (LLM verified)"') && emailQueueRoute.includes("researchEvidence"));
 check("email workspace actions are allowlisted", emailQueueAction.includes("ACTIONS.includes") && emailQueueAction.includes("do_not_contact"));
 const researchCenter = read("app/crm/dm-queue/page.tsx");
 const researchRoute = read("app/api/crm/research-center/route.ts");

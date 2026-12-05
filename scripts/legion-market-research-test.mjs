@@ -33,4 +33,7 @@ assert.match(service, /insurance_search_cache/);
 assert.match(service, /reserveInsuranceRequest\(provider\)/);
 assert.match(service, /slice\(0, 3\)/, "at most three result pages can be fetched");
 assert.match(service, /sourcePageRetrieved: Boolean\(excerpt\)/);
+const websiteResearch = await readFile(new URL("../lib/internet-intelligence.ts", import.meta.url), "utf8");
+assert.match(service, /pinnedPublicLookup\(selected\.address, 4\)/);
+assert.match(websiteResearch, /pinnedPublicLookup\(selected\.address, 4\)/);
 console.log("Legion fresh market research: bounded daily query rotation, safe source normalization, cached idempotency, provider budget and authenticated route passed.");

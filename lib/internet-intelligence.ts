@@ -3,6 +3,7 @@ import { lookup } from "node:dns/promises";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import { load as loadHtml } from "cheerio";
+import { pinnedPublicLookup } from "@/lib/pinned-public-lookup";
 
 export type InternetSignalCategory =
   | "reputation" | "hiring" | "expansion" | "advertising"
@@ -111,7 +112,7 @@ async function fetchCompanyHtml(input: string, rootHost: string, redirects = 0):
     const request = httpsRequest({
       hostname: url.hostname, servername: url.hostname, method: "GET", path: `${url.pathname}${url.search}`,
       headers: { Accept: "text/html,application/xhtml+xml", "User-Agent": "FullStackPublicResearch/1.0" },
-      lookup: (_hostname, _options, callback) => callback(null, selected.address, 4),
+      lookup: pinnedPublicLookup(selected.address, 4),
       timeout: 8000,
     }, response => {
       const status = response.statusCode ?? 0;
