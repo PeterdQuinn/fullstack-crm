@@ -6,6 +6,7 @@ import { load as loadHtml } from "cheerio";
 import { insuranceDb, reserveInsuranceRequest } from "@/lib/insurance/db";
 import { isPublicIpv4 } from "@/lib/internet-intelligence";
 import { safePublicUrl } from "@/lib/insurance/types";
+import { pinnedPublicLookup } from "@/lib/pinned-public-lookup";
 import { classifyPublicSource, legionResearchQuery, normalizeMarketSearchRows } from "./legion-market-research-core.mjs";
 
 export type LegionMarketSource = {
@@ -99,7 +100,7 @@ async function fetchPublicPage(input: string, redirects = 0): Promise<{ url: str
       method: "GET",
       path: `${url.pathname}${url.search}`,
       headers: { Accept: "text/html,application/xhtml+xml", "User-Agent": "FullStackPublicResearch/1.0" },
-      lookup: (_hostname, _options, callback) => callback(null, selected.address, 4),
+      lookup: pinnedPublicLookup(selected.address, 4),
       timeout: 6500,
     }, response => {
       const status = response.statusCode || 0;

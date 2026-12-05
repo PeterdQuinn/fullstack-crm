@@ -27,7 +27,7 @@ const supabase = createClient(
   }
 );
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     // Only list leads that SEND ALL NOW will actually send: same gate as
     // send-batch — a real AI score > 50 (inner join), has email, not suppressed,
@@ -77,12 +77,14 @@ export async function GET() {
       const summary = Array.isArray(lead.lead_ai_summaries)
         ? lead.lead_ai_summaries[0]
         : lead.lead_ai_summaries;
+      const observations = (lead.lead_internet_observations || []).map((item: any) => ({ category: item.category, signal: item.signal, value: item.value, sourceLabel: item.source_label, sourceUrl: item.source_url, observedAt: item.observed_at, confidence: item.confidence, growthDirection: item.growth_direction, identityScore: item.identity_score, matchReasons: item.match_reasons, evidenceType: item.evidence_type, publishedAt: item.published_at, corroborationCount: item.corroboration_count }));
+      const verifiedDetail = verifiedOutreachDetail(observations);
       const email = renderOutreachEmail({
         leadId: lead.id,
         businessName: lead.business_name,
         ownerName: (lead as any).owner_name,
         emailSentCount: lead.email_sent_count || 0,
-        verifiedDetail: verifiedOutreachDetail((lead.lead_internet_observations || []).map((item: any) => ({ category: item.category, signal: item.signal, value: item.value, sourceLabel: item.source_label, sourceUrl: item.source_url, observedAt: item.observed_at, confidence: item.confidence, growthDirection: item.growth_direction, identityScore: item.identity_score, matchReasons: item.match_reasons, evidenceType: item.evidence_type, publishedAt: item.published_at, corroborationCount: item.corroboration_count }))),
+        verifiedDetail,
       });
       const pendingTask = [...(lead.follow_up_tasks || [])]
         .filter((task: any) => task.status === "pending" && task.task_type === `send_email_${email.emailNum}`)
@@ -117,6 +119,16 @@ export async function GET() {
         messageText: email.messageText,
         bodyText: email.bodyText,
         copyText: email.copyText,
+        researchEvidence: verifiedDetail ? observations
+          .filter((item: any) => item.signal === "Outreach fact (LLM verified)" && item.value === verifiedDetail)
+          .flatMap((item: any) => {
+            try {
+              const source = new URL(item.sourceUrl);
+              if (source.protocol !== "https:" || source.username || source.password) return [];
+              return [{ fact: item.value, sourceUrl: source.href, sourceLabel: item.sourceLabel,
+                observedAt: item.observedAt, confidence: item.confidence }];
+            } catch { return []; }
+          }).slice(0, 1) : [],
       };
     });
 
@@ -133,8 +145,11 @@ export async function GET() {
       supabase.from("leads").select("id", { count: "exact", head: true }).eq("complained", true),
     ]);
 
+    const requestedLimit = Number(new URL(request.url).searchParams.get("limit"));
+    const leads = Number.isSafeInteger(requestedLimit) && requestedLimit > 0
+      ? rendered.slice(0, Math.min(requestedLimit, 25)) : rendered;
     return NextResponse.json({
-      leads: rendered,
+      leads,
       safety: {
         sentToday: sentToday || 0,
         dailyCap: MANUAL_SEND_CAP,
