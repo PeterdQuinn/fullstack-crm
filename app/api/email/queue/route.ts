@@ -8,6 +8,7 @@ import { marketApproved } from "@/lib/outreach-markets";
 import { MANUAL_SEND_CAP } from "@/lib/email-sequence";
 import { phoenixDayStartIso } from "@/lib/lead-stats";
 import { verifiedOutreachDetail } from "@/lib/internet-intelligence";
+import { hasSourcedOperationalNeed } from "@/lib/acquisition-qualification";
 
 // force-dynamic alone isn't enough — Next also caches the fetch() supabase-js
 // makes to PostgREST, so the queue would serve a stale snapshot (e.g. 0 ready
@@ -78,7 +79,21 @@ export async function GET(request: Request) {
         ? lead.lead_ai_summaries[0]
         : lead.lead_ai_summaries;
       const observations = (lead.lead_internet_observations || []).map((item: any) => ({ category: item.category, signal: item.signal, value: item.value, sourceLabel: item.source_label, sourceUrl: item.source_url, observedAt: item.observed_at, confidence: item.confidence, growthDirection: item.growth_direction, identityScore: item.identity_score, matchReasons: item.match_reasons, evidenceType: item.evidence_type, publishedAt: item.published_at, corroborationCount: item.corroboration_count }));
-      const verifiedDetail = verifiedOutreachDetail(observations);
+      const opportunityQualified = hasSourcedOperationalNeed(lead, summary || {});
+      const sourcedNeed = opportunityQualified ? String(summary?.main_pain_point || lead.pain_point || "").trim() : "";
+      const qualificationEvidence = sourcedNeed ? observations.filter((item: any) =>
+        item.evidenceType === "verified" && typeof item.value === "string" && item.value.trim().toLowerCase() === sourcedNeed.toLowerCase())
+        .flatMap((item: any) => {
+          try {
+            const source = new URL(item.sourceUrl);
+            if (source.protocol !== "https:" || source.username || source.password || source.port) return [];
+            return [{ fact: sourcedNeed, sourceUrl: source.href, sourceLabel: item.sourceLabel,
+              observedAt: item.observedAt, confidence: item.confidence }];
+          } catch { return []; }
+        }).slice(0, 3) : [];
+      // For a genuinely qualified record, lead with the documented operational
+      // need. Other extracted facts (such as review ratings) are not a substitute.
+      const verifiedDetail = opportunityQualified ? sourcedNeed : verifiedOutreachDetail(observations);
       const email = renderOutreachEmail({
         leadId: lead.id,
         businessName: lead.business_name,
@@ -109,6 +124,8 @@ export async function GET(request: Request) {
         confidence: summary?.confidence_level,
         main_pain_point: summary?.main_pain_point || lead.pain_point,
         best_attack_angle: summary?.best_attack_angle,
+        opportunityQualified: opportunityQualified && qualificationEvidence.length > 0,
+        qualificationEvidence,
         history: [...(lead.outreach_log || [])]
           .sort((a: any, b: any) => new Date(b.sent_at || b.replied_at || 0).getTime() - new Date(a.sent_at || a.replied_at || 0).getTime())
           .slice(0, 8),
@@ -145,9 +162,12 @@ export async function GET(request: Request) {
       supabase.from("leads").select("id", { count: "exact", head: true }).eq("complained", true),
     ]);
 
-    const requestedLimit = Number(new URL(request.url).searchParams.get("limit"));
+    const query = new URL(request.url).searchParams;
+    const requestedLimit = Number(query.get("limit"));
+    const qualifiedOnly = query.get("qualifiedOnly") === "true";
+    const candidates = qualifiedOnly ? rendered.filter((lead: any) => lead.opportunityQualified) : rendered;
     const leads = Number.isSafeInteger(requestedLimit) && requestedLimit > 0
-      ? rendered.slice(0, Math.min(requestedLimit, 25)) : rendered;
+      ? candidates.slice(0, Math.min(requestedLimit, 25)) : candidates;
     return NextResponse.json({
       leads,
       safety: {
