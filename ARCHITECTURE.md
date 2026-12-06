@@ -79,15 +79,24 @@ It never changes a lead's status, creates AI scores, sends an email or publishes
 content. Contact-source evidence, a specific business need, a relevant service
 fit and the existing approval gates remain required before outreach.
 
+Automated scoring now leaves a contactable prospect in *Scored*. The owner
+reviews the evidence and explicitly approves the lead in Research Center before
+it can enter *Ready for Outreach*. A public observation is a conversation
+opportunity, not proof of a private operational problem. Qualification requires
+an identity-matched, HTTPS, independently corroborated fact and a relevant Full
+Stack service angle; scoring alone cannot authorize sending.
+
 `supabase/migrations/033_bounded_prospect_screening.sql` ·
+`supabase/migrations/034_owner_approval_before_outreach.sql` ·
 `app/api/cron/screen-prospects/` · `lib/automation-schedule.ts`
 
 ### 2. Enrich — `cron/enrich-leads`, 3×/day
 
-**This stage is the constraint on the whole system.** Measured 2026-09-12: 169
-leads stood at *Ready for Outreach* and exactly one had an email address, while
-196 had a website and none. Nothing downstream can send what this stage does not
-find.
+This stage gathers company identity, public observations and contact details.
+The production 25-record run on 2026-12-06 completed with 20 records lacking
+identity-matched evidence and five with single-source evidence; no record met
+the corroboration threshold. The worker completed successfully, but that run
+produced zero qualified sales opportunities.
 
 A static crawl of the business's own site, walking internal links and merging
 what each page yields: email, phone, owner name, address, description, booking
@@ -139,19 +148,21 @@ Accepted pages are reduced to dated observations in
 `lib/lead-research.ts` · `lib/internet-intelligence.ts` · `lib/fact-extraction.ts` · `lib/research-evidence.ts`
 
 ### 4. Score — `cron/process-discovered-leads`, 3×/day
-The AI produces the pain point, attack angle, a first message, a follow-up, a
-0–100 score and what still needs confirming. Score and the status change it
-implies commit together through `save_automation_score()`.
+The AI produces a score, a relevant service angle, a first message, a follow-up,
+and what still needs confirming. It must leave private pain unestablished unless
+business-confirmed evidence exists. Research observations are passed into the
+scoring prompt as sourced context. Score and its status change commit together
+through `save_automation_score()`.
 
 The bar is **20**, defined once in `lib/score-thresholds.ts` and mirrored by
-`save_automation_score` (migration 019) — the database held its own copy of the
-old 50 and would otherwise have parked every newly scored lead at *Scored*. An
-exact 50 is excluded everywhere: it is the literal value written when every
-provider fails, and a lead holding one is re-scored by
+`save_automation_score` (migration 034). A passing score stages the lead as
+*Scored*; only the explicit owner action in Research Center may set
+*Ready for Outreach*. An exact 50 is excluded everywhere: it is the literal
+value written when every provider fails, and a lead holding one is re-scored by
 `cron/process-discovered-leads` rather than mailed.
 
 Scoring **fails loudly**: if every provider is down, the lead is left for the
-next run rather than promoted to *Ready for Outreach* on a fallback 50.
+next run rather than promoted to an owner-review or sendable state on a fallback 50.
 
 `lib/ai-scoring.ts` · `app/api/cron/process-discovered-leads/`
 
@@ -485,7 +496,7 @@ There are now contract checks for both shapes.
 | `lib/insurance/outreach.ts` | Insurance copy, the ten send refusals, the outbox hand-off |
 | `lib/insurance/sources.ts` | What may be imported, and how a record can be worked |
 | `lib/insurance/dedupe.ts` | When two records are one person — and when they are not |
-| `supabase/migrations/` | Schema history (027 current) |
+| `supabase/migrations/` | Schema history (034 current on this branch) |
 
 ## Insurance pipeline (`insurance-pipeline`, 07:15 and 13:15 Phoenix)
 

@@ -1,7 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { scoreLead } from "@/lib/ai-scoring";
 import { sendEmail } from "@/lib/resend";
-import { hasSourcedOperationalNeed } from "@/lib/acquisition-qualification";
+import { getSourcedOperationalEvidence, hasSourcedOperationalNeed } from "@/lib/acquisition-qualification";
 import { PersistedEmailCancelledError, PersistedEmailReviewHoldError } from "@/lib/email-outbox";
 import { renderOutreachEmail, sendBlockedReason } from "@/lib/email-templates";
 import { marketApproved } from "@/lib/outreach-markets";
@@ -9,7 +9,6 @@ import { nextFollowUpAt } from "@/lib/email-sequence";
 import { logStatusChange } from "@/lib/audit";
 import { phoenixDayStartIso } from "@/lib/lead-stats";
 import { checkMailability } from "@/lib/email-validation";
-import { verifiedOutreachDetail } from "@/lib/internet-intelligence";
 import { FALLBACK_SCORE, SCORE_KEEP_THRESHOLD, SCORE_SEND_THRESHOLD, scoreAllowsSend } from "@/lib/score-thresholds";
 import { hasVerifiedContactBasis } from "@/lib/contact-basis";
 import { serverAppOrigin } from "@/lib/server-app-origin";
@@ -83,7 +82,7 @@ export type PhaseResult =
       considered: number;
       scored: number;
       kept: number;
-      readyForOutreach: number;
+      awaitingOwnerApproval: number;
       deleted: number;
       fallback: number;
       incompleteDeleted: number;
@@ -219,7 +218,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
     let considered = 0;
     let scored = 0;
     let kept = 0;
-    let readyForOutreach = 0;
+    let awaitingOwnerApproval = 0;
     let fallback = 0;
     let enriched = 0;
 
@@ -326,12 +325,14 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
             .single();
           if (leadData && ["New", "Needs Data", "Scored"].includes(leadData.status)) {
             const ready = !!leadData.email && hasVerifiedContactBasis(leadData.contact_basis) && !leadData.opt_out && !leadData.bounced && !leadData.complained && !leadData.archived_at;
-            const nextStatus = ready ? "Ready for Outreach" : "Needs Data";
+            // A score and a verified contact source are not owner authorization.
+            // Keep eligible prospects in Research Center until the owner approves.
+            const nextStatus = ready ? "Scored" : "Needs Data";
             const { error: statusError } = await supabase.from("leads").update({ status: nextStatus, outreach_priority: ready ? false : lead.outreach_priority }).eq("id", lead.id);
             if (statusError) throw statusError;
-            if (ready) readyForOutreach++;
+            if (ready) awaitingOwnerApproval++;
             else await recordOutreachCheck(lead.id, !leadData.email ? "missing_email" : "contact_basis_unverified");
-            await logStatusChange({ leadId: lead.id, from: leadData.status ?? null, to: nextStatus, source: "automation", reason: ready ? undefined : "Score retained; outreach contact eligibility is incomplete" });
+            await logStatusChange({ leadId: lead.id, from: leadData.status ?? null, to: nextStatus, source: "automation", reason: ready ? "Score saved; owner approval is required before outreach" : "Score retained; outreach contact eligibility is incomplete" });
           }
         } else {
           // A REAL provider judged this lead below the bar (item 4). Defer the
@@ -363,7 +364,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
       considered,
       scored,
       kept,
-      readyForOutreach,
+      awaitingOwnerApproval,
       // `deleted` / `incompleteDeleted` are RETIREMENT counts. Under the default
       // archive mode nothing is destroyed — the names are kept so existing
       // consumers of this payload keep working; retirementMode says which
@@ -557,7 +558,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
         businessName: lead.business_name,
         ownerName: (lead as any).owner_name,
         emailSentCount: lead.email_sent_count || 0,
-        verifiedDetail: verifiedOutreachDetail(((lead as any).lead_internet_observations || []).map((item: any) => ({ category: item.category, signal: item.signal, value: item.value, sourceLabel: item.source_label, sourceUrl: item.source_url, observedAt: item.observed_at, confidence: item.confidence, growthDirection: item.growth_direction, identityScore: item.identity_score, matchReasons: item.match_reasons, evidenceType: item.evidence_type, publishedAt: item.published_at, corroborationCount: item.corroboration_count }))),
+        verifiedDetail: getSourcedOperationalEvidence(lead, summary)[0]?.value,
       });
       const { subject, html, bodyText } = rendered;
 

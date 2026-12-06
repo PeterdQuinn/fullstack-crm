@@ -1,4 +1,4 @@
-import { extractOutreachFact, OUTREACH_FACT_SIGNAL } from "@/lib/fact-extraction";
+import { extractOutreachFact, OUTREACH_FACT_SIGNAL, type ExtractedFact } from "@/lib/fact-extraction";
 import { lookup } from "node:dns/promises";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
@@ -260,14 +260,7 @@ async function directCompanyWebsiteResearch(lead: LeadIdentity, previous: Intern
   try {
     const sourcePages = pages.map(page => ({ url: page.url!, markdown: `${page.title || ""}. ${page.description || ""} ${page.markdown || ""}` }));
     const extracted = await extractOutreachFact(lead, sourcePages);
-    if (extracted) {
-      const page = pages.find(item => item.url === extracted.sourceUrl);
-      const match = page ? identityMatch(lead, page) : { score: 0, reasons: [] as string[] };
-      observations.push({ category: extracted.category as InternetSignalCategory, signal: OUTREACH_FACT_SIGNAL,
-        value: extracted.fact, sourceLabel: `Extracted from source by ${extracted.provider}`, sourceUrl: extracted.sourceUrl,
-        observedAt, confidence: "high", growthDirection: extracted.growthDirection,
-        identityScore: match.score, matchReasons: match.reasons });
-    }
+    if (extracted) observations.push(...observationsFromExtractedFact(lead, extracted, pages, observedAt));
   } catch { errors.push("Evidence-based outreach extraction was unavailable"); }
   const unique = corroborateObservations([...new Map(observations.map(item => [`${item.category}:${item.sourceUrl}:${item.signal}:${item.value}`, item])).values()]);
   const scores = scoreInternetIntelligence(unique, lead, previous);
@@ -340,14 +333,8 @@ async function searchBackedResearch(lead: LeadIdentity, previous: InternetObserv
   ].filter(Boolean);
   try {
     const extracted = await extractOutreachFact(lead, pages.map(page => ({ url: page.url!, markdown: `${page.title || ""}. ${page.description || ""} ${page.markdown || ""}` })));
-    if (extracted) {
-      const page = pages.find(item => item.url === extracted.sourceUrl);
-      const match = page ? identityMatch(lead, page) : { score: 0, reasons: [] as string[] };
-      observations.push({ category: extracted.category as InternetSignalCategory, signal: OUTREACH_FACT_SIGNAL,
-        value: extracted.fact, sourceLabel: `Extracted from source by ${extracted.provider}`, sourceUrl: extracted.sourceUrl,
-        observedAt, confidence: "high", growthDirection: extracted.growthDirection,
-        identityScore: match.score, matchReasons: match.reasons });
-    } else {
+    if (extracted) observations.push(...observationsFromExtractedFact(lead, extracted, pages, observedAt));
+    else {
       errors.push("AI fact extraction found no usable source-grounded fact");
     }
   } catch {
@@ -439,6 +426,36 @@ export function identityMatch(lead: LeadIdentity, result: FirecrawlResult) {
   const street = String(lead.address || "").split(",")[0].trim().toLowerCase();
   if (/\d/.test(street) && street.length >= 6 && content.includes(street)) { score += 35; reasons.push("address"); }
   return { score: Math.min(100, score), reasons, accepted: score >= 40 || Boolean(leadHost && resultHost === leadHost) };
+}
+
+/** Persist one observation per retrieved source cited by extraction so the
+ * existing independent-domain corroboration rule can evaluate it honestly. */
+export function observationsFromExtractedFact(
+  lead: LeadIdentity,
+  extracted: ExtractedFact,
+  pages: FirecrawlResult[],
+  observedAt: string,
+): InternetObservation[] {
+  const observations: InternetObservation[] = [];
+  for (const sourceUrl of extracted.sourceUrls) {
+    const page = pages.find((item) => item.url === sourceUrl);
+    if (!page) continue;
+    const match = identityMatch(lead, page);
+    if (!match.accepted || match.score < 40) continue;
+    observations.push({
+      category: extracted.category as InternetSignalCategory,
+      signal: OUTREACH_FACT_SIGNAL,
+      value: extracted.fact,
+      sourceLabel: `Extracted from source by ${extracted.provider}`,
+      sourceUrl,
+      observedAt,
+      confidence: "high",
+      growthDirection: extracted.growthDirection,
+      identityScore: match.score,
+      matchReasons: match.reasons,
+    });
+  }
+  return observations;
 }
 
 const NON_BUSINESS_HOSTS = /(^|\.)(facebook|instagram|linkedin|yelp|yellowpages|mapquest|bbb|chamberofcommerce|google|bing|duckduckgo|manta|angi|angieslist|homeadvisor|thumbtack|nextdoor|foursquare|crunchbase|indeed|glassdoor)\./i;
@@ -634,11 +651,7 @@ export async function researchInternetPresence(lead: LeadIdentity, previous: Int
   // internal to the call queue and research page.
   try {
     const extracted = await extractOutreachFact(lead, scrapedPages);
-    if (extracted) observations.push({
-      category: extracted.category as InternetSignalCategory, signal: OUTREACH_FACT_SIGNAL,
-      value: extracted.fact, sourceLabel: `Verified by ${extracted.provider}`, sourceUrl: extracted.sourceUrl,
-      observedAt, confidence: "high", growthDirection: extracted.growthDirection,
-    });
+    if (extracted) observations.push(...observationsFromExtractedFact(lead, extracted, scrapedPages, observedAt));
   } catch (error) { errors.push(`Outreach fact extraction failed: ${error instanceof Error ? error.message : String(error)}`); }
   if (domain) {
     try {

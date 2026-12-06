@@ -231,6 +231,24 @@ const corroborated = internetIntelligence.corroborateObservations([
   { category: "hiring", signal: "Hiring activity", value: "Hiring technicians", sourceLabel: "Jobs", sourceUrl: "https://jobs.example.org/example", observedAt: new Date().toISOString(), confidence: "medium", growthDirection: 1 },
 ]);
 check("two independent sources corroborate an internet fact", corroborated.every(item => item.evidenceType === "verified" && item.corroborationCount === 2));
+check("extracted facts persist once per retrieved, identity-matched citation", (() => {
+  const fact = {
+    fact: "Example HVAC is hiring two service technicians for its Mesa location.",
+    sourceUrl: "https://jobs.example.net/example-hvac",
+    sourceUrls: ["https://jobs.example.net/example-hvac", "https://news.example.org/example-hvac", "https://not-retrieved.example.com/fake"],
+    category: "hiring", growthDirection: 1, provider: "test",
+  };
+  const pages = [
+    { url: "https://jobs.example.net/example-hvac", title: "Example HVAC" },
+    { url: "https://news.example.org/example-hvac", title: "Example HVAC" },
+  ];
+  const observations = internetIntelligence.observationsFromExtractedFact(
+    { business_name: "Example HVAC" }, fact, pages, new Date().toISOString(),
+  );
+  const verified = internetIntelligence.corroborateObservations(observations);
+  return observations.length === 2 && verified.every(item => item.evidenceType === "verified" && item.corroborationCount === 2)
+    && !observations.some(item => item.sourceUrl.includes("not-retrieved"));
+})());
 const groundedEmail = emailTemplates.renderOutreachEmail({ leadId: "grounded", businessName: "Example HVAC", emailSentCount: 0, verifiedDetail: "The company is hiring three technicians." });
 // Regex sentence-matching cannot produce an outreach-grade fact, so the detail
 // selector returns nothing and every caller falls back to the generic opener.
@@ -356,11 +374,13 @@ const scoringCron = read("app/api/cron/process-discovered-leads/route.ts");
 check("a placeholder score is re-scored, not left forever",
   scoringCron.includes("FALLBACK_PAIN_POINT") && scoringCron.includes("FALLBACK_SCORE") &&
   read("lib/ai-scoring.ts").includes("export const FALLBACK_PAIN_POINT"));
-// The database held its own copy of the send bar. Lowering it in the app alone
-// would have parked every newly scored lead at 'Scored', which is not sendable.
-const scoreFn = read("supabase/migrations/019_score_bar_and_placeholder_rescore.sql");
-check("the database promotion rule matches the application send bar",
-  scoreFn.includes("points >= 20 and points <> 50") && scoreFn.includes("Ready for Outreach"));
+// Scoring must stage a record for human review. Only Research Center approval
+// can promote it into a state consumed by the sender.
+const scoreFn = read("supabase/migrations/034_owner_approval_before_outreach.sql");
+check("database scoring requires owner approval before outreach",
+  scoreFn.includes("new_state := 'Scored'") && !scoreFn.includes("new_state := 'Ready for Outreach'") &&
+  read("lib/automation.ts").includes('const nextStatus = ready ? "Scored" : "Needs Data"') &&
+  read("app/api/crm/research-center/route.ts").includes('updates = { status: "Ready for Outreach" }'));
 
 const readinessMigration = read("supabase/migrations/032_outreach_readiness_and_backlog.sql");
 check("legacy outreach records are prioritized and incomplete readiness is audited", readinessMigration.includes("outreach_priority") && readinessMigration.includes("last_outreach_skip_reason") && readinessMigration.includes("Needs Data"));
@@ -479,7 +499,7 @@ check("research evidence quality is distinct from queue execution completion",
   read("app/api/crm/research-center/route.ts").includes('field_name === "research_evidence_quality"'));
 check("public workflow hypotheses are explicitly unverified and do not unlock automatic claims",
   read("lib/lead-research.ts").includes("Public evidence does not establish that the business has a problem") &&
-  read("lib/acquisition-qualification.ts").includes('observation.evidence_type === "verified"'));
+  read("lib/acquisition-qualification.ts").includes('observation.evidence_type || observation.evidenceType'));
 check("empty research is retried sooner than sourced results",
   read("supabase/migrations/033_bounded_prospect_screening.sql").includes("then interval '7 days' else interval '30 days'") &&
   read("supabase/migrations/033_bounded_prospect_screening.sql").includes("No specific public operational signal"));
@@ -593,7 +613,7 @@ check("email workspace has focused responsive tabs", emailWorkspace.includes('ty
 check("email workspace shows manual send capacity", emailQueueRoute.includes("MANUAL_SEND_CAP") && emailQueueRoute.includes("remaining"));
 check("owner approval queue supports a bounded read-only limit", emailQueueRoute.includes("request.url") && emailQueueRoute.includes("Math.min(requestedLimit, 25)"));
 check("queue exposes only source-backed extracted outreach facts", emailQueueRoute.includes('item.signal === "Outreach fact (LLM verified)"') && emailQueueRoute.includes("researchEvidence"));
-check("sales-opportunity export applies the existing sourced-operational-need gate", emailQueueRoute.includes("hasSourcedOperationalNeed(lead, summary || {})") && emailQueueRoute.includes("qualificationEvidence.length > 0") && emailQueueRoute.includes('query.get("qualifiedOnly") === "true"') && emailQueueRoute.includes("rendered.filter((lead: any) => lead.opportunityQualified)"));
+check("sales-opportunity export includes sourced facts for owner review", emailQueueRoute.includes("getSourcedOperationalEvidence({ ...lead, lead_internet_observations: observations }, summary || {})") && emailQueueRoute.includes("qualificationEvidence.length > 0") && emailQueueRoute.includes('query.get("qualifiedOnly") === "true"') && emailQueueRoute.includes("rendered.filter((lead: any) => lead.opportunityQualified)"));
 check("email workspace actions are allowlisted", emailQueueAction.includes("ACTIONS.includes") && emailQueueAction.includes("do_not_contact"));
 const researchCenter = read("app/crm/dm-queue/page.tsx");
 const researchRoute = read("app/api/crm/research-center/route.ts");
@@ -621,7 +641,7 @@ check("research stores contact basis only when the exact business email is verif
 check("Research Center returns and displays contact basis evidence", researchRoute.includes('contact_basis, contact_basis_logged_at') && researchRoute.includes('label: \"Contact basis\"'));
 check("research findings preserve source review", researchCenter.includes("Open every source") && researchRoute.includes("sourceCandidates") && researchRoute.includes("new Map"));
 check("research facts use explicit certainty levels", researchCenter.includes("Single source") && researchCenter.includes("AI inference") && researchCenter.includes("Not found"));
-check("low confidence research requires review", researchRoute.includes("Low confidence research must be checked") && researchCenter.includes("researchReviewed"));
+check("owner must confirm source review before email approval", researchRoute.includes("Review the listed sources") && researchCenter.includes("disabled={working || !researchReviewed}") && researchRoute.includes("researchReviewed !== true"));
 check("research evidence migration exists", read("supabase/migrations/010_research_evidence.sql").includes("lead_research_facts"));
 const unsubscribeRoute = read("app/api/email/unsubscribe/route.ts");
 const workspaceRoute = read("app/api/crm/workspace/route.ts");

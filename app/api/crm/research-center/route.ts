@@ -11,6 +11,8 @@ import { buildResearchQualityFacts } from "@/lib/lead-research";
 import { EMAIL_FAILURE_STATUS } from "@/lib/suppression";
 import { TERMINAL_STATUSES } from "@/lib/queue-definitions";
 import { hasVerifiedContactBasis } from "@/lib/contact-basis";
+import { hasSourcedOperationalNeed } from "@/lib/acquisition-qualification";
+import { marketApproved, marketRejectionReason } from "@/lib/outreach-markets";
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -172,7 +174,13 @@ async function selectedResearch(lead: any) {
   const previous: InternetObservation[] = (previousRows || []).map((row: any) => ({ category: row.category, signal: row.signal, value: row.value, numericValue: row.numeric_value == null ? undefined : Number(row.numeric_value), sourceLabel: row.source_label, sourceUrl: row.source_url, confidence: row.confidence, growthDirection: row.growth_direction, observedAt: row.observed_at, identityScore: row.identity_score, matchReasons: row.match_reasons, evidenceType: row.evidence_type, publishedAt: row.published_at, corroborationCount: row.corroboration_count }));
   const internet = await researchInternetPresence(enriched, previous);
   const researchQuality = classifyResearchQuality(internet);
-  const summary = await generateLeadSummary(enriched);
+  const summary = await generateLeadSummary({
+    ...enriched,
+    public_observations: internet.observations.filter(item => (item.identityScore ?? 0) >= 40).map(item => ({
+      signal: item.signal, value: item.value, sourceUrl: item.sourceUrl,
+      evidenceType: item.evidenceType || "single_source", corroborationCount: item.corroborationCount || 1,
+    })),
+  });
   const { error: summaryError } = await supabase.from("lead_ai_summaries").upsert({
     lead_id: lead.id,
     main_pain_point: summary.main_pain_point,
@@ -248,13 +256,20 @@ export async function POST(req: NextRequest) {
     let updates: Record<string, unknown>;
     let reason: string;
     if (action === "approve_email") {
-      const { data: score } = await supabase.from("lead_ai_summaries").select("lead_score, confidence_level").eq("lead_id", leadId).maybeSingle();
-      const market = String(lead.industry || lead.niche || "").toLowerCase();
+      const { data: score } = await supabase.from("lead_ai_summaries")
+        .select("lead_score, confidence_level, main_pain_point, best_attack_angle").eq("lead_id", leadId).maybeSingle();
+      const { data: observations, error: observationsError } = await supabase.from("lead_internet_observations")
+        .select("signal, evidence_type, value, source_url, identity_score, match_reasons, corroboration_count")
+        .eq("lead_id", leadId);
+      if (observationsError) throw observationsError;
       if (!lead.email) return NextResponse.json({ error: "An email address is required before approval" }, { status: 409 });
       if (!hasVerifiedContactBasis(lead.contact_basis)) return NextResponse.json({ error: "A verified contact source is required before email approval" }, { status: 409 });
-      if (market !== "hvac") return NextResponse.json({ error: "Only HVAC leads can enter this email workflow" }, { status: 409 });
+      if (!marketApproved(lead)) return NextResponse.json({ error: marketRejectionReason(lead) }, { status: 409 });
       if (!score || !scoreAllowsSend(score.lead_score)) return NextResponse.json({ error: `A reviewed score of at least ${SCORE_SEND_THRESHOLD} is required (an exact ${FALLBACK_SCORE} means the scorers were down)` }, { status: 409 });
-      if (score.confidence_level === "low" && researchReviewed !== true) return NextResponse.json({ error: "Low confidence research must be checked against its sources before approval" }, { status: 409 });
+      if (!hasSourcedOperationalNeed({ ...lead, lead_internet_observations: observations || [] }, score)) {
+        return NextResponse.json({ error: "A relevant, identity-matched public fact with a valid source is required before email approval. Single-source findings remain unverified until you review the source. Public evidence is not proof of internal business pain." }, { status: 409 });
+      }
+      if (researchReviewed !== true) return NextResponse.json({ error: "Review the listed sources and confirm what is factual versus unverified before approving outreach" }, { status: 409 });
       updates = { status: "Ready for Outreach" }; reason = "Approved for Email Workspace";
     } else if (action === "move_calls") {
       if (!lead.phone) return NextResponse.json({ error: "A phone number is required before moving to Calls" }, { status: 409 });
