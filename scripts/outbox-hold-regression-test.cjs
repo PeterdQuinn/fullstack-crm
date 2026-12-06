@@ -157,7 +157,7 @@ function automationHarness({ leads, sendEmail }) {
     "@/lib/ai-scoring": { scoreLead: async () => ({}) },
     "@/lib/contact-basis": { hasVerifiedContactBasis: (value) => String(value || "").includes("published on https://") },
     "@/lib/server-app-origin": { serverAppOrigin: () => "https://crm.example.invalid" },
-    "@/lib/acquisition-qualification": { hasSourcedOperationalNeed: () => true },
+    "@/lib/acquisition-qualification": { hasSourcedOperationalNeed: () => true, getSourcedOperationalEvidence: () => [] },
     "@/lib/resend": { sendEmail },
     "@/lib/email-outbox": errorModule,
     "@/lib/email-templates": {

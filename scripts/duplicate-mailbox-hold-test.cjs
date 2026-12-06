@@ -7,7 +7,7 @@ function load(file,imports){
   const exports={};
   vm.runInNewContext(ts.transpileModule(readFileSync(root+file+'.ts','utf8'),{
     compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
-  }).outputText,{exports,require:name=>{if(!Object.hasOwn(imports,name))throw Error(name);return imports[name]},process:{env:{RESEND_API_KEY:'fake'}},console:{log(){},error(){},warn(){}},setTimeout,clearTimeout});
+  }).outputText,{exports,require:name=>{if(!Object.hasOwn(imports,name))throw Error(name);return imports[name]},process:{env:{RESEND_API_KEY:'fake'}},console:{log(){},error(){},warn(){}},setTimeout,clearTimeout,URL});
   return exports;
 }
 const identity=load('outreach-identity',{});
@@ -23,12 +23,12 @@ async function main(){
   const {hasSourcedOperationalNeed}=load('acquisition-qualification',{});
   const fact='Several estimates remain open because nobody owns follow-up';
   const qualified={main_pain_point:fact,best_attack_angle:'Workflow implementation for estimate ownership'};
-  const source={evidence_type:'verified',value:fact,source_url:'https://example.invalid/evidence'};
+  const source={signal:'Outreach fact (LLM verified)',evidence_type:'verified',value:fact,source_url:'https://example.com/evidence',identity_score:80,match_reasons:['business name'],corroboration_count:2};
   assert.equal(hasSourcedOperationalNeed({pain_point:fact,lead_internet_observations:[source]},qualified),true);
   assert.equal(hasSourcedOperationalNeed({pain_point:fact},qualified),false);
   assert.equal(hasSourcedOperationalNeed({pain_point:fact,lead_internet_observations:[{...source,evidence_type:'single_source'}]},qualified),false);
   assert.equal(hasSourcedOperationalNeed({pain_point:fact,lead_internet_observations:[source]},{...qualified,best_attack_angle:'Website redesign'}),false);
-  assert.equal(hasSourcedOperationalNeed({pain_point:fact,lead_internet_observations:[source]},{...qualified,main_pain_point:'A different undocumented operational need'}),false);
+  assert.equal(hasSourcedOperationalNeed({pain_point:fact,lead_internet_observations:[source]},{...qualified,main_pain_point:'A different wording for the same documented need'}),true);
   let saved;
   let providerCalls=0;
   const recipient='same@example.invalid';
@@ -63,7 +63,7 @@ async function main(){
     return q;
   }};
   const getPipeline=sendEmail=>load('automation',{
-    '@supabase/supabase-js':{createClient:()=>pipelineDb},'@/lib/ai-scoring':{},'@/lib/acquisition-qualification':{hasSourcedOperationalNeed:()=>true},'@/lib/resend':{sendEmail},'@/lib/outreach-identity':identity,
+    '@supabase/supabase-js':{createClient:()=>pipelineDb},'@/lib/ai-scoring':{},'@/lib/acquisition-qualification':{hasSourcedOperationalNeed:()=>true,getSourcedOperationalEvidence:()=>[]},'@/lib/resend':{sendEmail},'@/lib/outreach-identity':identity,
     '@/lib/contact-basis':{hasVerifiedContactBasis:value=>String(value||'').includes('published on https://')},'@/lib/server-app-origin':{serverAppOrigin:()=> 'https://crm.example.invalid'},
     '@/lib/email-outbox':{PersistedEmailReviewHoldError,PersistedEmailCancelledError},
     '@/lib/email-templates':{sendBlockedReason:()=>null,renderOutreachEmail:()=>({subject:'subject',html:'body',bodyText:'body'})},

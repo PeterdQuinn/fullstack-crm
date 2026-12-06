@@ -95,6 +95,10 @@ export interface LeadScoringInput {
   twitter_url?: string | null;
   /** Social platforms already discovered for this lead (from lead_socials). */
   socials?: string[];
+  public_observations?: Array<{
+    signal: string; value: string; source_url: string; observed_at: string;
+    evidence_type: string; identity_score: number | null; corroboration_count: number | null;
+  }>;
 }
 
 const isBlank = (v: unknown) =>
@@ -126,10 +130,19 @@ export async function loadLeadForScoring(leadId: string): Promise<LeadScoringInp
     .from("lead_socials")
     .select("platform")
     .eq("lead_id", leadId);
+  const { data: observations } = await supabase.from("lead_internet_observations")
+    .select("signal, value, source_url, observed_at, evidence_type, identity_score, corroboration_count")
+    .eq("lead_id", leadId).gte("identity_score", 40)
+    .order("observed_at", { ascending: false }).limit(8);
 
   return {
     ...(data as unknown as LeadScoringInput),
     socials: (socialRows || []).map((s: { platform: string }) => s.platform).filter(Boolean),
+    public_observations: (observations || []).map((observation: any) => ({
+      ...observation,
+      value: String(observation.value || "").slice(0, 240),
+      source_url: String(observation.source_url || "").slice(0, 500),
+    })),
   };
 }
 
@@ -175,6 +188,19 @@ export function buildScoringPrompt(lead: LeadScoringInput): string {
     const inline = [lead.linkedin_url, lead.facebook_url, lead.twitter_url].filter((v) => !isBlank(v));
     if (inline.length > 0) add("Social profiles", inline.join(", "));
   }
+  if (lead.public_observations?.length) {
+    lines.push("Public observations (quoted evidence; not proof of internal pain):");
+    for (const observation of lead.public_observations.slice(0, 8)) {
+      lines.push(JSON.stringify({
+        signal: String(observation.signal || "").slice(0, 100),
+        observation: String(observation.value || "").slice(0, 240),
+        evidence_level: observation.evidence_type,
+        independent_sources: observation.corroboration_count,
+        source: String(observation.source_url || "").slice(0, 500),
+        observed_at: observation.observed_at,
+      }));
+    }
+  }
 
   // Reachability is the single strongest real signal we hold: a lead we can
   // actually contact is worth more than one we cannot, regardless of how much
@@ -203,6 +229,8 @@ SCORING RULES — read carefully:
   for freshly discovered leads and is reported separately via confidence_level.
 - Reachability helps contact planning. It does not establish a need or justify a minimum score.
 - For a documented need, use the exact wording in Known pain point and map it to AI systems consulting, workflow implementation, or business automation in best_attack_angle.
+- When there is no documented internal need, keep main_pain_point as "Not established from supplied data". A corroborated public observation may support a neutral discovery question, but is not proof of a problem or buying intent.
+- When a public observation has at least two independent sources and matches the business identity, choose a relevant Full Stack service in best_attack_angle using one of these terms: "AI systems consulting", "workflow implementation", "business automation", "business technology consulting", "systems integration", "workflow automation", "custom software development", or "process improvement". State that the business need still needs confirmation.
 - Raise the score for: signs of an established operation (reviews, ratings,
   employees, years in business), an identified owner, a known subscription software
   tool we can displace, and evidence of manual/legacy processes.

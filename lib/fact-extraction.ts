@@ -15,6 +15,7 @@ export type FactCategory = "hiring" | "expansion" | "advertising" | "technology"
 export interface ExtractedFact {
   fact: string;
   sourceUrl: string;
+  sourceUrls: string[];
   category: FactCategory;
   growthDirection: -1 | 0 | 1;
   provider: string;
@@ -71,9 +72,9 @@ A fact is DISQUALIFIED if it is any of:
 
 OUTPUT
 Return ONLY JSON, no prose:
-{"fact": "<one complete third-person sentence, 40-180 characters, naming the business, ending in a period>", "source_url": "<the exact URL it came from>", "category": "hiring|expansion|advertising|technology|reputation|news", "growth_direction": 1|0|-1}
+{"fact": "<one complete third-person sentence, 40-180 characters, naming the business, ending in a period>", "source_urls": ["<exact URL(s) that independently support this same fact>"], "category": "hiring|expansion|advertising|technology|reputation|news", "growth_direction": 1|0|-1}
 
-If no fact qualifies, return exactly: {"fact": null}
+List every independent source page that explicitly supports this exact fact. Do not list multiple pages from the same publisher/domain as independent sources. If only one source supports it, list only that URL. If no fact qualifies, return exactly: {"fact": null}.
 Returning null is the correct answer far more often than not. Never invent or embellish.`;
 }
 
@@ -83,7 +84,7 @@ export async function extractOutreachFact(
 ): Promise<ExtractedFact | null> {
   if (!pages.some((p) => p.markdown)) return null;
 
-  const result = await runChainJson<{ fact: string | null; source_url?: string; category?: string; growth_direction?: number }>(
+  const result = await runChainJson<{ fact: string | null; source_urls?: string[]; source_url?: string; category?: string; growth_direction?: number }>(
     getChain("extraction"),
     buildPrompt(lead, pages),
     {
@@ -99,10 +100,14 @@ export async function extractOutreachFact(
     return null;
   }
 
-  const known = pages.map((p) => p.url);
-  const sourceUrl = known.includes(result.data.source_url || "") ? result.data.source_url! : known[0];
+  const known = new Set(pages.map((p) => p.url));
+  const cited = Array.isArray(result.data.source_urls) ? result.data.source_urls
+    : result.data.source_url ? [result.data.source_url] : [];
+  const sourceUrls = [...new Set(cited.filter((url): url is string => typeof url === "string" && known.has(url)))];
+  if (!sourceUrls.length) return null;
+  const sourceUrl = sourceUrls[0];
   const category = CATEGORIES.includes(result.data.category as FactCategory) ? (result.data.category as FactCategory) : "news";
   const direction = [-1, 0, 1].includes(Number(result.data.growth_direction)) ? (Number(result.data.growth_direction) as -1 | 0 | 1) : 0;
 
-  return { fact, sourceUrl, category, growthDirection: direction, provider: result.provider };
+  return { fact, sourceUrl, sourceUrls, category, growthDirection: direction, provider: result.provider };
 }

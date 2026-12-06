@@ -154,10 +154,10 @@ export async function enrichLeadsBatch(batchSize = 20, deadlineMs = 75_000): Pro
 
       if (lead.outreach_priority && scoreAllowsOutreach) {
         const oldStatus = String(lead.status || "Needs Data");
-        const { data: restored, error: readyError } = await supabase.from("leads").update({ status: "Ready for Outreach", outreach_priority: false, last_outreach_skip_reason: null, last_outreach_checked_at: new Date().toISOString() })
+        const { data: restored, error: readyError } = await supabase.from("leads").update({ status: "Scored", outreach_priority: false, last_outreach_skip_reason: null, last_outreach_checked_at: new Date().toISOString() })
           .eq("id", lead.id).eq("outreach_priority", true).eq("opt_out", false).eq("bounced", false).eq("complained", false).is("archived_at", null).select("id").maybeSingle();
         if (readyError) throw readyError;
-        if (restored) await logStatusChange({ leadId: lead.id, from: oldStatus, to: "Ready for Outreach", source: "automation", reason: "Prioritized backlog contact source, verified email and passing score" });
+        if (restored) await logStatusChange({ leadId: lead.id, from: oldStatus, to: "Scored", source: "automation", reason: "Contact source and score verified; owner approval is required before outreach" });
       }
 
       const socials = [

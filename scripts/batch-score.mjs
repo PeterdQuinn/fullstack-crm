@@ -184,7 +184,7 @@ async function processLead(lead) {
         await rest(`leads?id=eq.${lead.id}&status=in.("New","Scored")`, {
           method: "PATCH",
           headers: { Prefer: "return=minimal" },
-          body: JSON.stringify({ status: "Ready for Outreach" }),
+          body: JSON.stringify({ status: "Scored" }),
         });
       }
       console.log(`${tag} ${String(score).padStart(3)}  ✓ ready  (${res.provider})`);

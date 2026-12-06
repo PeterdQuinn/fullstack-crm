@@ -8,7 +8,7 @@ import { marketApproved } from "@/lib/outreach-markets";
 import { MANUAL_SEND_CAP } from "@/lib/email-sequence";
 import { phoenixDayStartIso } from "@/lib/lead-stats";
 import { verifiedOutreachDetail } from "@/lib/internet-intelligence";
-import { hasSourcedOperationalNeed } from "@/lib/acquisition-qualification";
+import { getSourcedOperationalEvidence } from "@/lib/acquisition-qualification";
 
 // force-dynamic alone isn't enough — Next also caches the fetch() supabase-js
 // makes to PostgREST, so the queue would serve a stale snapshot (e.g. 0 ready
@@ -79,21 +79,20 @@ export async function GET(request: Request) {
         ? lead.lead_ai_summaries[0]
         : lead.lead_ai_summaries;
       const observations = (lead.lead_internet_observations || []).map((item: any) => ({ category: item.category, signal: item.signal, value: item.value, sourceLabel: item.source_label, sourceUrl: item.source_url, observedAt: item.observed_at, confidence: item.confidence, growthDirection: item.growth_direction, identityScore: item.identity_score, matchReasons: item.match_reasons, evidenceType: item.evidence_type, publishedAt: item.published_at, corroborationCount: item.corroboration_count }));
-      const opportunityQualified = hasSourcedOperationalNeed(lead, summary || {});
-      const sourcedNeed = opportunityQualified ? String(summary?.main_pain_point || lead.pain_point || "").trim() : "";
-      const qualificationEvidence = sourcedNeed ? observations.filter((item: any) =>
-        item.evidenceType === "verified" && typeof item.value === "string" && item.value.trim().toLowerCase() === sourcedNeed.toLowerCase())
-        .flatMap((item: any) => {
+      const sourcedEvidence = getSourcedOperationalEvidence({ ...lead, lead_internet_observations: observations }, summary || {});
+      const opportunityQualified = sourcedEvidence.length > 0;
+      const sourcedObservation = sourcedEvidence[0];
+      const qualificationEvidence = sourcedEvidence.flatMap((item: any) => {
           try {
             const source = new URL(item.sourceUrl);
             if (source.protocol !== "https:" || source.username || source.password || source.port) return [];
-            return [{ fact: sourcedNeed, sourceUrl: source.href, sourceLabel: item.sourceLabel,
+            return [{ fact: item.value, sourceUrl: source.href, sourceLabel: item.source_label || item.sourceLabel,
               observedAt: item.observedAt, confidence: item.confidence }];
           } catch { return []; }
-        }).slice(0, 3) : [];
-      // For a genuinely qualified record, lead with the documented operational
-      // need. Other extracted facts (such as review ratings) are not a substitute.
-      const verifiedDetail = opportunityQualified ? sourcedNeed : verifiedOutreachDetail(observations);
+        }).slice(0, 3);
+      // The public fact is a verified conversation opener, not proof of an
+      // internal pain point. Never substitute an AI-inferred pain for evidence.
+      const verifiedDetail = sourcedObservation?.value || verifiedOutreachDetail(observations);
       const email = renderOutreachEmail({
         leadId: lead.id,
         businessName: lead.business_name,
@@ -122,7 +121,8 @@ export async function GET(request: Request) {
         next_follow_up_at: pendingTask?.due_at || lead.next_follow_up_at,
         score: summary?.lead_score || 0,
         confidence: summary?.confidence_level,
-        main_pain_point: summary?.main_pain_point || lead.pain_point,
+        main_pain_point: lead.pain_point || (opportunityQualified ? "No internal pain confirmed; validate during discovery." : summary?.main_pain_point),
+        business_observation: sourcedObservation?.value || null,
         best_attack_angle: summary?.best_attack_angle,
         opportunityQualified: opportunityQualified && qualificationEvidence.length > 0,
         qualificationEvidence,

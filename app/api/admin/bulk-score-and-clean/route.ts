@@ -52,7 +52,7 @@ export async function POST(req: NextRequest) {
 
         if (score > 50) {
           results.highScore++;
-          // Set status to Ready for Outreach if not already sent emails
+          // Scoring is not authorization. The owner must approve in Research Center.
           const { data: existing } = await supabase
             .from("leads")
             .select("status, email, contact_basis, email_sent_count, opt_out, bounced, complained, archived_at")
@@ -62,7 +62,7 @@ export async function POST(req: NextRequest) {
           if (existing && (!existing.status || existing.status === "New") && existing.email && hasVerifiedContactBasis(existing.contact_basis) && !existing.opt_out && !existing.bounced && !existing.complained && !existing.archived_at) {
             await supabase
               .from("leads")
-              .update({ status: "Ready for Outreach" })
+              .update({ status: "Scored" })
               .eq("id", lead.id);
           }
         } else {
