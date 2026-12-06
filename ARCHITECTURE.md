@@ -79,15 +79,19 @@ It never changes a lead's status, creates AI scores, sends an email or publishes
 content. Contact-source evidence, a specific business need, a relevant service
 fit and the existing approval gates remain required before outreach.
 
-Automated scoring now leaves a contactable prospect in *Scored*. The owner
-reviews the evidence and explicitly approves the lead in Research Center before
-it can enter *Ready for Outreach*. A public observation is a conversation
-opportunity, not proof of a private operational problem. Qualification requires
-an identity-matched, HTTPS, independently corroborated fact and a relevant Full
-Stack service angle; scoring alone cannot authorize sending.
+Automated scoring leaves a contactable prospect in *Scored*. The owner-authorized
+unattended policy may move a narrow set of Full Stack's own Arizona prospects to
+*Ready for Outreach*: verified contact provenance, a real non-fallback score,
+service fit, and a recent HTTPS observation with at least two corroborating
+sources and a strong business identity match. A public observation is a
+conversation opportunity, not proof of private operational pain. Every first
+touch is checked against this policy again at the outbox boundary. Suppression,
+mailbox deduplication, rate limits, approval controls on campaigns, and the
+company mailing-address delivery gate remain active.
 
 `supabase/migrations/033_bounded_prospect_screening.sql` ·
 `supabase/migrations/034_owner_approval_before_outreach.sql` ·
+`supabase/migrations/035_owner_authorized_automatic_outreach.sql` ·
 `app/api/cron/screen-prospects/` · `lib/automation-schedule.ts`
 
 ### 2. Enrich — `cron/enrich-leads`, 3×/day
@@ -154,12 +158,13 @@ business-confirmed evidence exists. Research observations are passed into the
 scoring prompt as sourced context. Score and its status change commit together
 through `save_automation_score()`.
 
-The bar is **20**, defined once in `lib/score-thresholds.ts` and mirrored by
-`save_automation_score` (migration 034). A passing score stages the lead as
-*Scored*; only the explicit owner action in Research Center may set
-*Ready for Outreach*. An exact 50 is excluded everywhere: it is the literal
+The bar is **20**, defined once in `lib/score-thresholds.ts`. Scoring stages a
+lead as *Scored*. Migration 035 adds the separate `authorize_automated_outreach`
+database policy; only matching evidence for the founding Full Stack tenant can
+set *Ready for Outreach*. An exact 50 is excluded everywhere: it is the literal
 value written when every provider fails, and a lead holding one is re-scored by
-`cron/process-discovered-leads` rather than mailed.
+`cron/process-discovered-leads` rather than mailed. The worker processes three
+bounded candidates per invocation and persists each result before continuing.
 
 Scoring **fails loudly**: if every provider is down, the lead is left for the
 next run rather than promoted to an owner-review or sendable state on a fallback 50.
