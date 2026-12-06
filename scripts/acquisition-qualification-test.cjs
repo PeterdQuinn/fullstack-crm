@@ -9,7 +9,12 @@ vm.runInNewContext(ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, { exports: moduleExports, URL });
 
-const { getSourcedOperationalEvidence, hasSourcedOperationalNeed } = moduleExports;
+const {
+  getSourcedOperationalEvidence,
+  hasSourcedOperationalNeed,
+  getVerifiedOperationalEvidenceForAutomaticOutreach,
+  hasVerifiedOperationalNeedForAutomaticOutreach,
+} = moduleExports;
 const observation = {
   signal: "Outreach fact (LLM verified)",
   evidence_type: "verified",
@@ -29,6 +34,17 @@ assert.equal(hasSourcedOperationalNeed({ lead_internet_observations: [observatio
 assert.equal(getSourcedOperationalEvidence({ lead_internet_observations: [observation] }, summary)[0].value, observation.value);
 assert.equal(hasSourcedOperationalNeed({ lead_internet_observations: [{ ...observation, evidence_type: "single_source", corroboration_count: 1 }] }, summary), true,
   "an identity-matched single-source fact may be staged for owner review while remaining unverified");
+assert.equal(hasVerifiedOperationalNeedForAutomaticOutreach({ lead_internet_observations: [observation] }, summary), true,
+  "corroborated high-identity evidence may advance automatically without per-lead approval");
+assert.equal(getVerifiedOperationalEvidenceForAutomaticOutreach({ lead_internet_observations: [observation] }, summary)[0].value, observation.value);
+assert.equal(hasVerifiedOperationalNeedForAutomaticOutreach({ lead_internet_observations: [{ ...observation, evidence_type: "single_source", corroboration_count: 1 }] }, summary), false,
+  "single-source evidence stays reviewable but cannot authorize an unattended send");
+assert.equal(hasVerifiedOperationalNeedForAutomaticOutreach({ lead_internet_observations: [{ ...observation, identity_score: 79 }] }, summary), false,
+  "automated outreach requires a strong identity match");
+assert.equal(hasVerifiedOperationalNeedForAutomaticOutreach({ lead_internet_observations: [{ ...observation, corroboration_count: 1 }] }, summary), false,
+  "automated outreach requires at least two corroborating observations");
+assert.equal(hasVerifiedOperationalNeedForAutomaticOutreach({ lead_internet_observations: [{ ...observation, source_url: "http://desertair.example/careers" }] }, summary), false,
+  "automated outreach rejects non-HTTPS evidence");
 assert.equal(hasSourcedOperationalNeed({ lead_internet_observations: [{ ...observation, identity_score: 20 }] }, summary), false,
   "identity mismatch does not pass the qualification gate");
 assert.equal(hasSourcedOperationalNeed({ lead_internet_observations: [{ ...observation, match_reasons: ["industry"] }] }, summary), false,
@@ -50,7 +66,15 @@ assert.doesNotMatch(releaseMigration, /new_state := 'Ready for Outreach'/,
   "database scoring must never authorize a send");
 assert.match(releaseMigration, /owner approval required before outreach/i);
 const scorePipeline = fs.readFileSync("lib/automation.ts", "utf8");
-assert.match(scorePipeline, /const nextStatus = ready \? "Scored" : "Needs Data"/);
+const automaticOutreachMigration = fs.readFileSync("supabase/migrations/035_owner_authorized_automatic_outreach.sql", "utf8");
+assert.match(automaticOutreachMigration, /authorize_automated_outreach/,
+  "owner authorization is represented by a database-enforced unattended policy");
+assert.match(automaticOutreachMigration, /corroboration_count[\s\S]*?>= 2/);
+assert.match(automaticOutreachMigration, /identity_score[\s\S]*?>= 80/);
+assert.match(automaticOutreachMigration, /'AZ', 'ARIZONA'/);
+assert.match(automaticOutreachMigration, /founding_tenant_id\(\)/);
+assert.match(scorePipeline, /const nextStatus = contactReady \? "Scored" : "Needs Data"/);
+assert.match(scorePipeline, /hasVerifiedOperationalNeedForAutomaticOutreach/);
 assert.match(scorePipeline, /const SENDABLE_STATUSES = \["Ready for Outreach", "Follow-Up Scheduled"\]/,
-  "only an explicit review action may move a prospect into a sendable state");
-console.log("PASS sourced opportunity qualification, safety controls, and owner-approval transition");
+  "only the database-enforced owner-authorized policy may move a prospect into a sendable state");
+console.log("PASS sourced opportunity qualification, unattended authorization policy, and safety controls");

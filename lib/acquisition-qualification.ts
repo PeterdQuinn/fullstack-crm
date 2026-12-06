@@ -61,3 +61,38 @@ export function getSourcedOperationalEvidence(lead: QualificationLead, summary: 
 export function hasSourcedOperationalNeed(lead: QualificationLead, summary: QualificationSummary) {
   return getSourcedOperationalEvidence(lead, summary).length > 0;
 }
+
+/**
+ * Evidence strong enough for unattended first-touch outreach.
+ *
+ * A single source is still useful in the CRM review workspace, but it is not
+ * enough to auto-authorize a cold email. Autonomous outreach requires a
+ * corroborated observation, a strong business-identity match, and a concrete
+ * fact from a public HTTPS source. This records what is publicly observed; it
+ * does not claim to know the company's private pain or intent.
+ */
+export function getVerifiedOperationalEvidenceForAutomaticOutreach(
+  lead: QualificationLead,
+  summary: QualificationSummary,
+) {
+  if (!SERVICE_FIT.test(summary.best_attack_angle ?? "")) return [];
+  const need = normalize(lead.pain_point);
+  const hasKnownNeed = need.length >= 20 && !/not established|unable to determine|no known pain|^unknown\b/.test(need);
+  return (lead.lead_internet_observations || []).filter(observation =>
+    observation.signal === OUTREACH_FACT_SIGNAL
+    && (observation.evidence_type || observation.evidenceType) === "verified"
+    && (observation.identity_score ?? observation.identityScore ?? 0) >= 80
+    && (observation.corroboration_count ?? observation.corroborationCount ?? 0) >= 2
+    && (observation.match_reasons || observation.matchReasons || []).some(reason => ["business name", "phone", "address", "owner"].includes(reason))
+    && typeof observation.value === "string"
+    && observation.value.trim().length >= 40
+    && (!hasKnownNeed || normalize(observation.value) === need)
+    && safeHttpsSource(observation.source_url || observation.sourceUrl));
+}
+
+export function hasVerifiedOperationalNeedForAutomaticOutreach(
+  lead: QualificationLead,
+  summary: QualificationSummary,
+) {
+  return getVerifiedOperationalEvidenceForAutomaticOutreach(lead, summary).length > 0;
+}

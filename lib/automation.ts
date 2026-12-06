@@ -1,7 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { scoreLead } from "@/lib/ai-scoring";
 import { sendEmail } from "@/lib/resend";
-import { getSourcedOperationalEvidence, hasSourcedOperationalNeed } from "@/lib/acquisition-qualification";
+import { getSourcedOperationalEvidence, hasVerifiedOperationalNeedForAutomaticOutreach } from "@/lib/acquisition-qualification";
 import { PersistedEmailCancelledError, PersistedEmailReviewHoldError } from "@/lib/email-outbox";
 import { renderOutreachEmail, sendBlockedReason } from "@/lib/email-templates";
 import { marketApproved } from "@/lib/outreach-markets";
@@ -82,7 +82,7 @@ export type PhaseResult =
       considered: number;
       scored: number;
       kept: number;
-      awaitingOwnerApproval: number;
+      automaticallyQualified: number;
       deleted: number;
       fallback: number;
       incompleteDeleted: number;
@@ -193,6 +193,8 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
 
   // PHASE 2: SCORE — enforce data completeness, then AI-score.
   if (phase === "score") {
+    const { data: foundingTenantId, error: tenantError } = await supabase.rpc("founding_tenant_id");
+    if (tenantError || !foundingTenantId) throw new Error("Could not resolve the Full Stack CRM tenant; refusing cross-tenant scoring");
     // Target UNSCORED leads directly. Pull the set of already-scored lead ids
     // first, then over-fetch the oldest leads and filter those out. Without this
     // anti-join, an unordered page can come back all-scored and the phase
@@ -205,6 +207,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
     const { data: pool } = await supabase
       .from("leads")
       .select("id, business_name, email, phone, city, state, website, owner_name, short_description, industry, niche, current_software, technologies, contact_basis, created_at, outreach_priority, status")
+      .eq("tenant_id", foundingTenantId)
       .is("archived_at", null)
       .eq("opt_out", false).eq("bounced", false).eq("complained", false)
       .in("status", ["New", "Needs Data", "Ready for Outreach"])
@@ -218,7 +221,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
     let considered = 0;
     let scored = 0;
     let kept = 0;
-    let awaitingOwnerApproval = 0;
+    let automaticallyQualified = 0;
     let fallback = 0;
     let enriched = 0;
 
@@ -305,7 +308,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
         const score = summary.lead_score || 0;
         scored++;
 
-        await supabase.from("lead_ai_summaries").upsert({
+        const { error: summaryError } = await supabase.from("lead_ai_summaries").upsert({
           lead_id: lead.id,
           main_pain_point: summary.main_pain_point,
           best_attack_angle: summary.best_attack_angle,
@@ -315,6 +318,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
           confidence_level: summary.confidence_level,
           missing_data_needed: summary.missing_data_needed,
         });
+        if (summaryError) throw summaryError;
 
         if (score >= SCORE_KEEP_THRESHOLD) {
           kept++;
@@ -324,15 +328,23 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
             .eq("id", lead.id)
             .single();
           if (leadData && ["New", "Needs Data", "Scored"].includes(leadData.status)) {
-            const ready = !!leadData.email && hasVerifiedContactBasis(leadData.contact_basis) && !leadData.opt_out && !leadData.bounced && !leadData.complained && !leadData.archived_at;
-            // A score and a verified contact source are not owner authorization.
-            // Keep eligible prospects in Research Center until the owner approves.
-            const nextStatus = ready ? "Scored" : "Needs Data";
-            const { error: statusError } = await supabase.from("leads").update({ status: nextStatus, outreach_priority: ready ? false : lead.outreach_priority }).eq("id", lead.id);
+            const contactReady = !!leadData.email && hasVerifiedContactBasis(leadData.contact_basis) && !leadData.opt_out && !leadData.bounced && !leadData.complained && !leadData.archived_at;
+            // Scoring never itself grants send permission. The RPC applies the
+            // owner's unattended policy atomically against current DB evidence.
+            const nextStatus = contactReady ? "Scored" : "Needs Data";
+            const { error: statusError } = await supabase.from("leads").update({ status: nextStatus, outreach_priority: false }).eq("id", lead.id);
             if (statusError) throw statusError;
-            if (ready) awaitingOwnerApproval++;
-            else await recordOutreachCheck(lead.id, !leadData.email ? "missing_email" : "contact_basis_unverified");
-            await logStatusChange({ leadId: lead.id, from: leadData.status ?? null, to: nextStatus, source: "automation", reason: ready ? "Score saved; owner approval is required before outreach" : "Score retained; outreach contact eligibility is incomplete" });
+            if (leadData.status !== nextStatus) {
+              await logStatusChange({ leadId: lead.id, from: leadData.status ?? null, to: nextStatus, source: "automation", reason: "Score saved; unattended qualification is evaluated against verified evidence" });
+            }
+            if (contactReady) {
+              const { data: authorized, error: authorizeError } = await supabase.rpc("authorize_automated_outreach", { p_lead_id: lead.id });
+              if (authorizeError) throw authorizeError;
+              if (authorized === true) automaticallyQualified++;
+            } else {
+              await recordOutreachCheck(lead.id, !leadData.email ? "missing_email" : "contact_basis_unverified");
+              await logStatusChange({ leadId: lead.id, from: leadData.status ?? null, to: nextStatus, source: "automation", reason: "Score retained; outreach contact eligibility is incomplete" });
+            }
           }
         } else {
           // A REAL provider judged this lead below the bar (item 4). Defer the
@@ -364,7 +376,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
       considered,
       scored,
       kept,
-      awaitingOwnerApproval,
+      automaticallyQualified,
       // `deleted` / `incompleteDeleted` are RETIREMENT counts. Under the default
       // archive mode nothing is destroyed — the names are kept so existing
       // consumers of this payload keep working; retirementMode says which
@@ -391,7 +403,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
     // send however many qualify — no per-day tracking, no forced count.
     // Candidate query, shared by both passes below. `email` is required here,
     // so phone-only leads are never even considered for a send.
-    const candidates = (limit: number) => {
+    const candidates = (limit: number, tenantId: string) => {
       const q = supabase
         .from("leads")
         .select(
@@ -409,7 +421,8 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
         .in("status", SENDABLE_STATUSES as unknown as string[])
         .gte("lead_ai_summaries.lead_score", SCORE_SEND_THRESHOLD)
         .neq("lead_ai_summaries.lead_score", FALLBACK_SCORE)
-        .is("archived_at", null);
+        .is("archived_at", null)
+        .eq("tenant_id", tenantId);
       // The market gate is applied in JS, not here: approved markets can sit in
       // either `industry` or `niche` (discovery fills only `niche` for some
       // sources) and PostgREST's `in.` is case-sensitive, so "Landscaping" would
@@ -454,7 +467,9 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
     const { data: savedTargets, error: targetsError } = await supabase.from("automation_settings").select("niches").eq("id", "owner").single();
     if (targetsError) throw new Error(`Cannot read saved targeting: ${targetsError.message}`);
     const niches = new Set(savedTargets.niches.map((n: string) => n.toLowerCase()));
-    const { data: pool, error: poolError } = await candidates(1000);
+    const { data: foundingTenantId, error: tenantError } = await supabase.rpc("founding_tenant_id");
+    if (tenantError || !foundingTenantId) throw new Error("Could not resolve the Full Stack CRM tenant; refusing cross-tenant outreach");
+    const { data: pool, error: poolError } = await candidates(1000, foundingTenantId);
     if (poolError) throw new Error(`Cannot read outreach candidates: ${poolError.message}`);
     // Send to leads we have verified evidence about first. Those get the
     // personalised touch-1 opener instead of the generic one, so the scarce
@@ -462,6 +477,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
     const evidence = (l: any) => (l.lead_internet_observations || []).length > 0 ? 0 : 1;
     const score = (l: any) => -(l.lead_ai_summaries?.[0]?.lead_score ?? l.lead_ai_summaries?.lead_score ?? 0);
     const leads = (pool || []).filter(marketApproved)
+      .filter(l => ["az", "arizona"].includes(String(l.state || "").trim().toLowerCase()))
       .filter(l => niches.has((l.industry || l.niche || "").trim().toLowerCase()))
       .sort((a, b) => evidence(a) - evidence(b) || score(a) - score(b))
       .slice(0, fetchLimit);
@@ -503,8 +519,8 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
         continue;
       }
 
-      if (!(lead.email_sent_count > 0) && !hasSourcedOperationalNeed(lead, summary)) {
-        await recordSkip(lead.id, "sourced_operational_need_required");
+      if (!(lead.email_sent_count > 0) && !hasVerifiedOperationalNeedForAutomaticOutreach(lead, summary)) {
+        await recordSkip(lead.id, "corroborated_verified_operational_evidence_required");
         heldForQualification++;
         skipped++;
         continue;

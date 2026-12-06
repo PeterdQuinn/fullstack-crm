@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { canonicalMailbox, mailboxSearch, mailboxSendBlock, DUPLICATE_MAILBOX_HOLD } from "@/lib/outreach-identity";
 import { sendBlockedReason } from "@/lib/email-templates";
 import { hasVerifiedContactBasis } from "@/lib/contact-basis";
+import { hasVerifiedOperationalNeedForAutomaticOutreach } from "@/lib/acquisition-qualification";
 
 const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
 const INELIGIBLE_RECIPIENT = "Recipient no longer eligible";
@@ -84,9 +85,10 @@ async function deliver(item: any): Promise<{ id: string }> {
   }
   if (item.lead_id) {
     const { data: lead, error } = await db.from("leads")
-      .select("email,status,opt_out,bounced,complained,archived_at,contact_basis").eq("id", item.lead_id).single();
+      .select("email,status,opt_out,bounced,complained,archived_at,contact_basis,state,pain_point,tenant_id,lead_ai_summaries(lead_score,best_attack_angle),lead_internet_observations(signal,evidence_type,value,source_url,identity_score,match_reasons,corroboration_count)").eq("id", item.lead_id).single();
     if (error) throw new Error(`Cannot verify saved recipient: ${error.message}`);
     const cold = /^email_[123]$/.test(item.message_type);
+    const firstTouch = item.message_type === "email_1";
     if (lead.opt_out || lead.bounced || lead.complained || lead.archived_at || lead.status === "Do Not Contact" ||
         lead.email?.toLowerCase() !== item.recipient.toLowerCase() ||
         (cold && !hasVerifiedContactBasis(lead.contact_basis)) ||
@@ -94,6 +96,18 @@ async function deliver(item: any): Promise<{ id: string }> {
       const { error: saveError } = await db.from("email_outbox").update({ status: "cancelled", error_message: "Recipient no longer eligible" }).eq("id", item.id);
       if (saveError) throw new Error(saveError.message);
       throw new PersistedEmailCancelledError(item.idempotency_key);
+    }
+    if (firstTouch && item.source !== "owner") {
+      const { data: foundingTenantId, error: tenantError } = await db.rpc("founding_tenant_id");
+      const summaries = Array.isArray(lead.lead_ai_summaries) ? lead.lead_ai_summaries : [lead.lead_ai_summaries].filter(Boolean);
+      const summary = summaries[0];
+      if (tenantError || !foundingTenantId || lead.tenant_id !== foundingTenantId || !["AZ", "ARIZONA"].includes(String(lead.state || "").trim().toUpperCase()) ||
+          !summary || Number(summary.lead_score) < 20 || Number(summary.lead_score) === 50 ||
+          !hasVerifiedOperationalNeedForAutomaticOutreach(lead, summary)) {
+        const { error: saveError } = await db.from("email_outbox").update({ status: "cancelled", error_message: "First-touch recipient no longer meets the owner-authorized evidence policy" }).eq("id", item.id);
+        if (saveError) throw new Error(`Could not persist outreach policy cancellation: ${saveError.message}`);
+        throw new PersistedEmailCancelledError(item.idempotency_key);
+      }
     }
   }
   if (item.lead_id) {

@@ -31,11 +31,13 @@ async function handleGET(req: NextRequest) {
 
   try {
     console.log("🔄 Starting discovered leads processor...");
-    // A single record per invocation keeps provider calls and persistence well
-    // inside Vercel's hard runtime limit. The database row is the checkpoint.
+    // Small bounded batches keep provider calls inside Vercel's hard runtime
+    // limit. Each record is persisted independently so a timeout resumes safely.
     const deadlineAt = Date.now() + 35_000;
 
-    const BATCH = 1;
+    const BATCH = 3;
+    const { data: foundingTenantId, error: tenantError } = await supabase.rpc("founding_tenant_id");
+    if (tenantError || !foundingTenantId) throw new Error("Could not resolve the Full Stack CRM tenant; refusing cross-tenant scoring");
     const staleBefore = new Date(Date.now() - 5 * 60_000).toISOString();
     const staleResult = await supabase.from("automation_runs")
       .update({ status: "failed", result: { error: "Execution exceeded runtime; safely closed as stale before retry" }, finished_at: new Date().toISOString() })
@@ -44,6 +46,7 @@ async function handleGET(req: NextRequest) {
     const staleRunsMarkedFailed = staleResult.data?.length || 0;
     const unscoredQueue = () => supabase.from("leads")
       .select("*,lead_ai_summaries()")
+      .eq("tenant_id", foundingTenantId)
       .in("status", ["New", "Needs Data", "Ready for Outreach"]).is("archived_at", null)
       .eq("opt_out", false).eq("bounced", false).eq("complained", false)
       .is("lead_ai_summaries", null)
@@ -85,6 +88,8 @@ async function handleGET(req: NextRequest) {
         .neq("status", "Do Not Contact");
       if (mustHaveEmail) query = query.not("email", "is", null).neq("email", "");
       const { data: stale, error: staleError } = await query
+        .eq("tenant_id", foundingTenantId)
+        .in("status", ["New", "Needs Data", "Scored"])
         .order("outreach_priority", { ascending: false }).order("updated_at", { ascending: true })
         .limit(limit);
       if (staleError) {
@@ -94,7 +99,7 @@ async function handleGET(req: NextRequest) {
       return stale || [];
     };
 
-    const mailablePlaceholders = await placeholderLeads(1, true);
+    const mailablePlaceholders = await placeholderLeads(BATCH, true);
     const unscored = pool.slice(0, BATCH - mailablePlaceholders.length);
     let newLeads = [...mailablePlaceholders, ...unscored];
     // Spare capacity goes to the rest of the placeholder backlog.
@@ -117,6 +122,7 @@ async function handleGET(req: NextRequest) {
     console.log(`Processing ${newLeads.length} new leads...`);
 
     let scored = 0;
+    let automaticallyQualified = 0;
     let failed = 0;
     let processed = 0;
 
@@ -144,6 +150,12 @@ async function handleGET(req: NextRequest) {
         const { error: saveError } = await supabase.rpc("save_automation_score", { p_lead_id: lead.id, p_score: score });
         if (saveError) throw saveError;
         scored++;
+        const { data: authorized, error: authorizeError } = await supabase.rpc("authorize_automated_outreach", { p_lead_id: lead.id });
+        if (authorizeError) throw authorizeError;
+        if (authorized === true) {
+          automaticallyQualified++;
+          console.log(`Automatically qualified ${lead.business_name} under the owner-authorized evidence policy.`);
+        }
       } catch (error) {
         console.error(`Failed to process ${lead.business_name}:`, error);
         failed++;
@@ -158,6 +170,7 @@ async function handleGET(req: NextRequest) {
       deferred: newLeads.length - processed,
       scraped: 0,
       scored,
+      automaticallyQualified,
       failed,
       staleRunsMarkedFailed,
       message: `Processed ${processed} leads: scored ${scored}`,

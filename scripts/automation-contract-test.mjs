@@ -374,13 +374,16 @@ const scoringCron = read("app/api/cron/process-discovered-leads/route.ts");
 check("a placeholder score is re-scored, not left forever",
   scoringCron.includes("FALLBACK_PAIN_POINT") && scoringCron.includes("FALLBACK_SCORE") &&
   read("lib/ai-scoring.ts").includes("export const FALLBACK_PAIN_POINT"));
-// Scoring must stage a record for human review. Only Research Center approval
-// can promote it into a state consumed by the sender.
+// Scoring remains non-sendable. The owner-authorized unattended database policy
+// is the only automated transition into the sender's queue.
 const scoreFn = read("supabase/migrations/034_owner_approval_before_outreach.sql");
-check("database scoring requires owner approval before outreach",
+const autoOutreachFn = read("supabase/migrations/035_owner_authorized_automatic_outreach.sql");
+check("database scoring remains non-sendable until owner-authorized unattended qualification",
   scoreFn.includes("new_state := 'Scored'") && !scoreFn.includes("new_state := 'Ready for Outreach'") &&
-  read("lib/automation.ts").includes('const nextStatus = ready ? "Scored" : "Needs Data"') &&
-  read("app/api/crm/research-center/route.ts").includes('updates = { status: "Ready for Outreach" }'));
+  autoOutreachFn.includes("authorize_automated_outreach") &&
+  autoOutreachFn.includes("corroboration_count, 0) >= 2") &&
+  read("lib/automation.ts").includes('const nextStatus = contactReady ? "Scored" : "Needs Data"') &&
+  read("lib/automation.ts").includes("supabase.rpc(\"authorize_automated_outreach\""));
 
 const readinessMigration = read("supabase/migrations/032_outreach_readiness_and_backlog.sql");
 check("legacy outreach records are prioritized and incomplete readiness is audited", readinessMigration.includes("outreach_priority") && readinessMigration.includes("last_outreach_skip_reason") && readinessMigration.includes("Needs Data"));
@@ -390,7 +393,7 @@ check("prospect screening migration is present and never promotes to send-ready"
 check("a public-source contact basis is accepted", contactBasis.hasVerifiedContactBasis("Business email published on https://example.com"));
 check("generic B2B wording is not accepted as contact-source evidence", !contactBasis.hasVerifiedContactBasis("public business listing, B2B outreach"));
 check("website-less priority records use identity-matched existing research", read("lib/enrich.ts").includes("outreach_priority") && read("lib/enrich.ts").includes("discoverOfficialBusinessWebsite"));
-check("scoring uses one-record bounded invocations and closes stale runs", scoringCron.includes("const BATCH = 1") && scoringCron.includes("staleRunsMarkedFailed"));
+check("scoring uses bounded three-record invocations and closes stale runs", scoringCron.includes("const BATCH = 3") && scoringCron.includes("staleRunsMarkedFailed") && scoringCron.includes("authorize_automated_outreach"));
 check("incomplete contacts are held instead of retired", read("lib/automation.ts").includes("incompleteHeld") && !read("lib/automation.ts").includes("incompleteToDelete"));
 check("outreach skip reasons are stored on the lead record", read("lib/automation.ts").includes("last_outreach_skip_reason") && read("app/api/admin/all-leads/route.ts").includes("last_outreach_skip_reason"));
 check("email enrichment replaces an empty or generic contact basis with its website source",

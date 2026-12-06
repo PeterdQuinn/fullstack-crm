@@ -27,7 +27,7 @@ function loadTs(file, mocks) {
 function outboxHarness(opts = {}) {
   const state = {
     row: opts.row ? { ...opts.row } : null,
-    lead: opts.lead || { id: "lead-1", email: "shared@example.com", status: "Ready for Outreach", contact_basis: "Business email published on https://example.com", tenant_id: "tenant-a", opt_out: false, bounced: false, complained: false, archived_at: null },
+    lead: opts.lead || { id: "lead-1", email: "shared@example.com", status: "Ready for Outreach", contact_basis: "Business email published on https://example.com", tenant_id: "tenant-a", state: "AZ", opt_out: false, bounced: false, complained: false, archived_at: null, lead_ai_summaries: [{ lead_score: 75, best_attack_angle: "Workflow implementation" }], lead_internet_observations: [] },
     peers: opts.peers || [
       { id: "lead-1", email: "shared@example.com", tenant_id: "tenant-a", status: "Ready for Outreach", contact_basis: "Business email published on https://example.com", opt_out: false, bounced: false, complained: false },
     ],
@@ -92,6 +92,7 @@ function outboxHarness(opts = {}) {
       return q;
     },
     rpc(name) {
+      if (name === "founding_tenant_id") return Promise.resolve({ data: "tenant-a", error: null });
       if (name === "finalize_email_outbox") { state.finalizeCalls++; return Promise.resolve({ error: null }); }
       if (name === "claim_email_outbox") {
         state.claimCalls++;
@@ -117,6 +118,7 @@ function outboxHarness(opts = {}) {
     "@/lib/outreach-identity": identity,
     "@/lib/email-templates": { sendBlockedReason: () => null },
     "@/lib/contact-basis": { hasVerifiedContactBasis: (value) => String(value || "").includes("published on https://") },
+    "@/lib/acquisition-qualification": { hasVerifiedOperationalNeedForAutomaticOutreach: () => opts.autoEligible !== false },
   });
   return { state, db, identity, outbox };
 }
@@ -142,6 +144,10 @@ function automationHarness({ leads, sendEmail }) {
       };
       return q;
     },
+    rpc(name) {
+      if (name === "founding_tenant_id") return Promise.resolve({ data: "tenant-a", error: null });
+      throw new Error("Unexpected automation test RPC: " + name);
+    },
   };
   const identity = loadTs("lib/outreach-identity.ts", {});
   const errorModule = loadTs("lib/email-outbox.ts", {
@@ -151,13 +157,14 @@ function automationHarness({ leads, sendEmail }) {
     "@/lib/outreach-identity": identity,
     "@/lib/email-templates": { sendBlockedReason: () => null },
     "@/lib/contact-basis": { hasVerifiedContactBasis: (value) => String(value || "").includes("published on https://") },
+    "@/lib/acquisition-qualification": { hasVerifiedOperationalNeedForAutomaticOutreach: () => true },
   });
   const automation = loadTs("lib/automation.ts", {
     "@supabase/supabase-js": { createClient: () => db },
     "@/lib/ai-scoring": { scoreLead: async () => ({}) },
     "@/lib/contact-basis": { hasVerifiedContactBasis: (value) => String(value || "").includes("published on https://") },
     "@/lib/server-app-origin": { serverAppOrigin: () => "https://crm.example.invalid" },
-    "@/lib/acquisition-qualification": { hasSourcedOperationalNeed: () => true, getSourcedOperationalEvidence: () => [] },
+    "@/lib/acquisition-qualification": { hasVerifiedOperationalNeedForAutomaticOutreach: () => true, getSourcedOperationalEvidence: () => [] },
     "@/lib/resend": { sendEmail },
     "@/lib/email-outbox": errorModule,
     "@/lib/email-templates": {
@@ -179,7 +186,7 @@ function automationHarness({ leads, sendEmail }) {
 }
 
 (async () => {
-  const lead = { id: "11111111-1111-4111-8111-111111111111", business_name: "Test HVAC", email: "shared@example.com", contact_basis: "Business email published on https://example.com", city: "Mesa", state: "AZ", status: "Ready for Outreach", email_sent_count: 0, industry: "HVAC", lead_ai_summaries: [{ lead_score: 80 }], lead_internet_observations: [] };
+  const lead = { id: "11111111-1111-4111-8111-111111111111", business_name: "Test HVAC", email: "shared@example.com", contact_basis: "Business email published on https://example.com", city: "Mesa", state: "AZ", tenant_id: "tenant-a", status: "Ready for Outreach", email_sent_count: 0, industry: "HVAC", lead_ai_summaries: [{ lead_score: 80 }], lead_internet_observations: [] };
   const key = "crm-" + lead.id + "-email-1";
 
   // Existing exact duplicate hold is terminal until an owner explicitly resolves it.
@@ -278,6 +285,11 @@ function automationHarness({ leads, sendEmail }) {
   const outboxUnverified = outboxHarness({ lead: { ...lead, contact_basis: "public business listing, B2B outreach" } });
   await assert.rejects(outboxUnverified.outbox.sendSavedEmail(lead.email, "subject", "body", undefined, key), (err) => err.name === "PersistedEmailCancelledError");
   assert.equal(outboxUnverified.state.providerCalls.length, 0, "unverified sources never reach the mail provider");
+
+  const outboxUncorroborated = outboxHarness({ autoEligible: false });
+  await assert.rejects(outboxUncorroborated.outbox.sendSavedEmail(lead.email, "subject", "body", undefined, key), (err) => err.name === "PersistedEmailCancelledError");
+  assert.equal(outboxUncorroborated.state.providerCalls.length, 0, "the final outbox check rejects a first touch without corroborated evidence");
+  assert.equal(outboxUncorroborated.state.row.error_message, "First-touch recipient no longer meets the owner-authorized evidence policy");
 
   const { automation: providerFailureAutomation } = automationHarness({ leads: [lead], sendEmail: async () => { throw new Error("Resend provider unavailable"); } });
   await assert.rejects(providerFailureAutomation.runAutomationPhase("send"), /Resend provider unavailable/);
