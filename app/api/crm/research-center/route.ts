@@ -267,7 +267,7 @@ export async function POST(req: NextRequest) {
       if (!marketApproved(lead)) return NextResponse.json({ error: marketRejectionReason(lead) }, { status: 409 });
       if (!score || !scoreAllowsSend(score.lead_score)) return NextResponse.json({ error: `A reviewed score of at least ${SCORE_SEND_THRESHOLD} is required (an exact ${FALLBACK_SCORE} means the scorers were down)` }, { status: 409 });
       if (!hasSourcedOperationalNeed({ ...lead, lead_internet_observations: observations || [] }, score)) {
-        return NextResponse.json({ error: "A relevant, identity-matched business observation corroborated by independent sources is required before email approval. Public evidence is not proof of internal business pain." }, { status: 409 });
+        return NextResponse.json({ error: "A relevant, identity-matched public fact with a valid source is required before email approval. Single-source findings remain unverified until you review the source. Public evidence is not proof of internal business pain." }, { status: 409 });
       }
       if (researchReviewed !== true) return NextResponse.json({ error: "Review the listed sources and confirm what is factual versus unverified before approving outreach" }, { status: 409 });
       updates = { status: "Ready for Outreach" }; reason = "Approved for Email Workspace";

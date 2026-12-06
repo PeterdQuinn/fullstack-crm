@@ -30,15 +30,18 @@ function safeHttpsSource(value?: string) {
 function verifiedOpportunityFacts(lead: QualificationLead) {
   return (lead.lead_internet_observations || []).filter(observation =>
     observation.signal === OUTREACH_FACT_SIGNAL
-    && (observation.evidence_type || observation.evidenceType) === "verified"
+    && ((observation.evidence_type || observation.evidenceType) === "verified"
+      || (observation.evidence_type || observation.evidenceType) === "single_source")
     && (observation.identity_score ?? observation.identityScore ?? 0) >= 40
-    && (observation.corroboration_count ?? observation.corroborationCount ?? 0) >= 2
+    && ((observation.evidence_type || observation.evidenceType) === "verified"
+      ? (observation.corroboration_count ?? observation.corroborationCount ?? 0) >= 2
+      : (observation.corroboration_count ?? observation.corroborationCount ?? 0) === 1)
     && (observation.match_reasons || observation.matchReasons || []).some(reason => ["business name", "phone", "address", "owner"].includes(reason))
     && typeof observation.value === "string" && observation.value.trim().length >= 40
     && safeHttpsSource(observation.source_url || observation.sourceUrl));
 }
 
-/** Return the corroborated public observation that can support a conversation. */
+/** Return source-backed facts suitable for owner review before outreach. */
 export function getSourcedOperationalEvidence(lead: QualificationLead, summary: QualificationSummary) {
   if (!SERVICE_FIT.test(summary.best_attack_angle ?? "")) return [];
   const need = normalize(lead.pain_point);
@@ -49,9 +52,9 @@ export function getSourcedOperationalEvidence(lead: QualificationLead, summary: 
   // a human-entered fact byte-for-byte creates a second, unrelated gate and
   // rejects valid evidence whenever the model paraphrases it.
   if (hasKnownNeed) return facts.filter(observation => normalize(observation.value) === need);
-  // Public evidence may establish a relevant business fact, never a private
-  // operational pain. In that case stage the fact as a discovery opportunity;
-  // the owner must review it before the lead can enter the sendable state.
+  // A single identity-matched source may be staged as an opportunity, but it
+  // remains explicitly single-source and the owner must review it before the
+  // lead can enter the sendable state. Public evidence never proves private pain.
   return facts;
 }
 

@@ -26,7 +26,7 @@ async function main(){
   const source={signal:'Outreach fact (LLM verified)',evidence_type:'verified',value:fact,source_url:'https://example.com/evidence',identity_score:80,match_reasons:['business name'],corroboration_count:2};
   assert.equal(hasSourcedOperationalNeed({pain_point:fact,lead_internet_observations:[source]},qualified),true);
   assert.equal(hasSourcedOperationalNeed({pain_point:fact},qualified),false);
-  assert.equal(hasSourcedOperationalNeed({pain_point:fact,lead_internet_observations:[{...source,evidence_type:'single_source'}]},qualified),false);
+  assert.equal(hasSourcedOperationalNeed({pain_point:fact,lead_internet_observations:[{...source,evidence_type:'single_source',corroboration_count:1}]},qualified),true);
   assert.equal(hasSourcedOperationalNeed({pain_point:fact,lead_internet_observations:[source]},{...qualified,best_attack_angle:'Website redesign'}),false);
   assert.equal(hasSourcedOperationalNeed({pain_point:fact,lead_internet_observations:[source]},{...qualified,main_pain_point:'A different wording for the same documented need'}),true);
   let saved;

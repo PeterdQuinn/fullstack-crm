@@ -613,7 +613,7 @@ check("email workspace has focused responsive tabs", emailWorkspace.includes('ty
 check("email workspace shows manual send capacity", emailQueueRoute.includes("MANUAL_SEND_CAP") && emailQueueRoute.includes("remaining"));
 check("owner approval queue supports a bounded read-only limit", emailQueueRoute.includes("request.url") && emailQueueRoute.includes("Math.min(requestedLimit, 25)"));
 check("queue exposes only source-backed extracted outreach facts", emailQueueRoute.includes('item.signal === "Outreach fact (LLM verified)"') && emailQueueRoute.includes("researchEvidence"));
-check("sales-opportunity export applies the corroborated-evidence gate", emailQueueRoute.includes("getSourcedOperationalEvidence({ ...lead, lead_internet_observations: observations }, summary || {})") && emailQueueRoute.includes("qualificationEvidence.length > 0") && emailQueueRoute.includes('query.get("qualifiedOnly") === "true"') && emailQueueRoute.includes("rendered.filter((lead: any) => lead.opportunityQualified)"));
+check("sales-opportunity export includes sourced facts for owner review", emailQueueRoute.includes("getSourcedOperationalEvidence({ ...lead, lead_internet_observations: observations }, summary || {})") && emailQueueRoute.includes("qualificationEvidence.length > 0") && emailQueueRoute.includes('query.get("qualifiedOnly") === "true"') && emailQueueRoute.includes("rendered.filter((lead: any) => lead.opportunityQualified)"));
 check("email workspace actions are allowlisted", emailQueueAction.includes("ACTIONS.includes") && emailQueueAction.includes("do_not_contact"));
 const researchCenter = read("app/crm/dm-queue/page.tsx");
 const researchRoute = read("app/api/crm/research-center/route.ts");

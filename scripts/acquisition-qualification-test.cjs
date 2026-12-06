@@ -27,8 +27,8 @@ const summary = {
 assert.equal(hasSourcedOperationalNeed({ lead_internet_observations: [observation] }, summary), true,
   "corroborated business evidence may become a discovery opportunity without pretending private pain is known");
 assert.equal(getSourcedOperationalEvidence({ lead_internet_observations: [observation] }, summary)[0].value, observation.value);
-assert.equal(hasSourcedOperationalNeed({ lead_internet_observations: [{ ...observation, evidence_type: "single_source", corroboration_count: 1 }] }, summary), false,
-  "a single source does not pass the qualification gate");
+assert.equal(hasSourcedOperationalNeed({ lead_internet_observations: [{ ...observation, evidence_type: "single_source", corroboration_count: 1 }] }, summary), true,
+  "an identity-matched single-source fact may be staged for owner review while remaining unverified");
 assert.equal(hasSourcedOperationalNeed({ lead_internet_observations: [{ ...observation, identity_score: 20 }] }, summary), false,
   "identity mismatch does not pass the qualification gate");
 assert.equal(hasSourcedOperationalNeed({ lead_internet_observations: [{ ...observation, match_reasons: ["industry"] }] }, summary), false,
