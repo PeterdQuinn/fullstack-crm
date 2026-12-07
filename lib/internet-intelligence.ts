@@ -36,7 +36,7 @@ export interface InternetIntelligence {
   summary: string;
   observations: InternetObservation[];
   creditsUsed: number;
-  provider: "firecrawl" | "company_website" | "deterministic" | "serpapi" | "ollama";
+  provider: "firecrawl" | "company_website" | "deterministic" | "tavily" | "serpapi" | "ollama";
   warning?: string;
 }
 
@@ -282,6 +282,7 @@ async function searchBackedResearch(lead: LeadIdentity, previous: InternetObserv
   try {
     found = await searchPublicWeb(query, {
       reserve: reserveInsuranceRequest,
+      tavilyKey: process.env.TAVILY_API_KEY,
       serpKey: process.env.SERPAPI_API_KEY,
       ollamaKey: process.env.PRODUCERFORGE_OLLAMA_API_KEY,
       maxResults: 5,
@@ -463,10 +464,20 @@ const NON_BUSINESS_HOSTS = /(^|\.)(facebook|instagram|linkedin|yelp|yellowpages|
 /** Discover an official site only when the existing research provider returns
  * an identity-matched result. Directory/social pages are not saved as sites. */
 export async function discoverOfficialBusinessWebsite(lead: LeadIdentity): Promise<{ website: string; sourceUrl: string } | null> {
-  if (!isFirecrawlConfigured()) return null;
   const identity = `"${lead.business_name}" ${[lead.city, lead.state, "United States"].filter(Boolean).join(" ")} official website`;
-  const result = await firecrawl("search", { query: identity, limit: 5, sources: ["web"], location: [lead.city, lead.state, "United States"].filter(Boolean).join(","), country: "US", timeout: 10_000 });
-  const candidates = (result.data?.web || []) as FirecrawlResult[];
+  let candidates: FirecrawlResult[] = [];
+  try {
+    if (!isFirecrawlConfigured()) throw new Error("Firecrawl is not configured");
+    const result = await firecrawl("search", { query: identity, limit: 5, sources: ["web"], location: [lead.city, lead.state, "United States"].filter(Boolean).join(","), country: "US", timeout: 10_000 });
+    candidates = (result.data?.web || []) as FirecrawlResult[];
+  } catch {
+    // Firecrawl down or out of credit: use the free/capped public search chain.
+    try {
+      const found = await searchPublicWeb(identity, { reserve: reserveInsuranceRequest, tavilyKey: process.env.TAVILY_API_KEY,
+        serpKey: process.env.SERPAPI_API_KEY, ollamaKey: process.env.PRODUCERFORGE_OLLAMA_API_KEY, maxResults: 5 });
+      candidates = found.sources.map(source => ({ url: source.url, title: source.title, description: source.snippet }));
+    } catch { return null; }
+  }
   for (const candidate of candidates) {
     if (!candidate.url || !/^https?:\/\//i.test(candidate.url)) continue;
     let parsed: URL;
