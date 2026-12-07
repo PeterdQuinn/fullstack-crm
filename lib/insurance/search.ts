@@ -1,7 +1,8 @@
 import { INSURANCE_STATES, safePublicUrl, type InsuranceSource, type InsuranceState, type InsuranceTrack } from "./types";
 
 type SearchOptions = { track: InsuranceTrack; state: InsuranceState; query: string };
-type Provider = "serpapi" | "ollama";
+type Provider = "tavily" | "serpapi" | "ollama";
+type MeteredProvider = Exclude<Provider, "tavily">;
 export interface SearchResult { sources: InsuranceSource[]; provider: Provider; query: string; searchedAt: string; warning?: string }
 
 // Keep transient provider faults out of the hot research loop. In particular,
@@ -33,8 +34,9 @@ export function normalizeSources(rows: unknown[]): InsuranceSource[] {
 }
 
 export async function searchPublicWeb(query: string, deps: {
-  reserve: (provider: Provider) => Promise<boolean>;
+  reserve: (provider: MeteredProvider) => Promise<boolean>;
   fetch?: typeof fetch;
+  tavilyKey?: string;
   serpKey?: string;
   ollamaKey?: string;
   maxResults?: number;
@@ -43,6 +45,9 @@ export async function searchPublicWeb(query: string, deps: {
   const boundedResults = Math.max(1, Math.min(10, Math.floor(deps.maxResults || 10)));
   const warnings: string[] = [];
   const providers: Provider[] = [];
+  // Tavily first: its free plan is a hard monthly cap (no overage billing), so it
+  // needs no shared reservation against the small paid-provider budget.
+  if (deps.tavilyKey) providers.push("tavily");
   if (deps.ollamaKey) providers.push("ollama");
   if (deps.serpKey) providers.push("serpapi");
   if (!providers.length) throw new Error("No existing public search provider is configured");
@@ -53,10 +58,16 @@ export async function searchPublicWeb(query: string, deps: {
       warnings.push(`${provider} is temporarily unavailable`);
       continue;
     }
-    if (!await deps.reserve(provider)) { warnings.push(`${provider} monthly search limit reached`); continue; }
+    if (provider !== "tavily" && !await deps.reserve(provider)) { warnings.push(`${provider} monthly search limit reached`); continue; }
     try {
       let response: Response;
-      if (provider === "serpapi") {
+      if (provider === "tavily") {
+        response = await request("https://api.tavily.com/search", {
+          method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${deps.tavilyKey}` },
+          body: JSON.stringify({ query, max_results: boundedResults, search_depth: "basic", topic: "general" }),
+          cache: "no-store", signal: AbortSignal.timeout(12000),
+        });
+      } else if (provider === "serpapi") {
         const params = new URLSearchParams({ engine: "google", q: query, api_key: deps.serpKey!, num: String(boundedResults), hl: "en", gl: "us" });
         response = await request(`https://serpapi.com/search.json?${params}`, { cache: "no-store", signal: AbortSignal.timeout(12000) });
       } else {
@@ -68,7 +79,7 @@ export async function searchPublicWeb(query: string, deps: {
       if (!response.ok) {
         warnings.push(`${provider} returned HTTP ${response.status}`);
         providerCooldownUntil.set(provider, Date.now() + (
-          response.status === 401 || response.status === 402 || response.status === 403 ? 60 * 60_000
+          [401, 402, 403, 432, 433].includes(response.status) ? 60 * 60_000
             : response.status === 429 ? 10 * 60_000 : 60_000
         ));
         continue;
@@ -90,7 +101,7 @@ export async function searchPublicWeb(query: string, deps: {
 }
 
 export async function searchInsurance(options: SearchOptions, deps: {
-  reserve: (provider: Provider) => Promise<boolean>;
+  reserve: (provider: MeteredProvider) => Promise<boolean>;
   fetch?: typeof fetch;
   serpKey?: string;
   ollamaKey?: string;

@@ -55,6 +55,25 @@ function load(file) {
   });
   assert.equal(bounded.sources.length, 2, 'public search results remain bounded after normalization');
   assert.equal(bounded.provider, 'serpapi');
+  let reserved = 0;
+  const tavily = await searchPublicWeb('Mesa AZ plumber official website', {
+    tavilyKey: 'test', serpKey: 'test', maxResults: 3, reserve: async () => { reserved++; return true; },
+    fetch: async (url, init) => {
+      assert.equal(url, 'https://api.tavily.com/search');
+      assert.equal(JSON.parse(init.body).max_results, 3);
+      return { ok: true, json: async () => ({ results: [{ title: 'Acme Plumbing', url: 'https://acmeplumbing.example', content: 'Mesa AZ' }] }) };
+    },
+  });
+  assert.equal(tavily.provider, 'tavily', 'free Tavily search is tried first');
+  assert.equal(tavily.sources[0].snippet, 'Mesa AZ');
+  assert.equal(reserved, 0, 'Tavily does not consume the shared paid-provider budget');
+  const fellBack = await searchPublicWeb('Mesa AZ plumber', {
+    tavilyKey: 'exhausted', serpKey: 'test', reserve: async () => true,
+    fetch: async url => url.startsWith('https://api.tavily.com')
+      ? { ok: false, status: 432, json: async () => ({}) }
+      : { ok: true, json: async () => ({ organic_results: [{ title: 'Acme', link: 'https://acme.example' }] }) },
+  });
+  assert.equal(fellBack.provider, 'serpapi', 'an exhausted Tavily plan falls through to the next provider');
   calls = 0;
   await assert.rejects(() => searchInsurance({ track: 'buyers', state: 'OH', query: '' }, { serpKey: 'test', reserve: async () => false, fetch: async () => { calls++; } }));
   assert.equal(calls, 0, 'quota denial makes no network call');
