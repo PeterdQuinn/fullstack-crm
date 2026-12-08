@@ -97,6 +97,7 @@ export async function GET(request: Request) {
         leadId: lead.id,
         businessName: lead.business_name,
         ownerName: (lead as any).owner_name,
+        email: lead.email,
         emailSentCount: lead.email_sent_count || 0,
         verifiedDetail,
       });

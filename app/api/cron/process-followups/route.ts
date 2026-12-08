@@ -1,11 +1,13 @@
 import { withAutomationRun } from "@/lib/automation-runs";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { PersistedEmailCancelledError, PersistedEmailReviewHoldError } from "@/lib/email-outbox";
 import { sendEmail } from "@/lib/resend";
 import { renderOutreachEmail, sendBlockedReason } from "@/lib/email-templates";
 import { logStatusChange } from "@/lib/audit";
 import { checkMailability } from "@/lib/email-validation";
 import { DAILY_SEND_CAP } from "@/lib/automation";
+import { coldBurstPerRun } from "@/lib/mail-policy";
 import { phoenixDayStartIso } from "@/lib/lead-stats";
 import { nextFollowUpAt } from "@/lib/email-sequence";
 
@@ -115,6 +117,7 @@ export async function POST(req: NextRequest) {
       );
     }
     const remainingToday = DAILY_SEND_CAP - (sentToday || 0);
+    const runCap = Math.min(remainingToday, coldBurstPerRun());
     if (remainingToday <= 0) {
       return NextResponse.json({
         success: true,
@@ -128,7 +131,7 @@ export async function POST(req: NextRequest) {
     }
 
     for (const task of tasks) {
-      if (results.sent >= remainingToday) break;
+      if (results.sent >= runCap) break;
       results.processed++;
 
       try {
@@ -302,6 +305,7 @@ export async function POST(req: NextRequest) {
           leadId: lead.id,
           businessName: lead.business_name,
           ownerName: (lead as any).owner_name,
+          email: lead.email,
           emailSentCount: lead.email_sent_count || 0,
         });
 
@@ -320,6 +324,15 @@ export async function POST(req: NextRequest) {
         console.log(`✅ Sent follow-up email ${emailNum} to ${lead.business_name}`);
         results.sent++;
       } catch (error) {
+        if (error instanceof PersistedEmailCancelledError || error instanceof PersistedEmailReviewHoldError) {
+          await supabase.from("follow_up_tasks").update({
+            status: "skipped",
+            notes: error.message,
+            completed_at: new Date().toISOString(),
+          }).eq("id", task.id);
+          results.skipped++;
+          continue;
+        }
         const errMsg = error instanceof Error ? error.message : "Unknown error";
         console.error(`Failed to process task ${task.id}:`, errMsg);
         results.errors.push({ taskId: task.id, leadId: task.lead_id, error: errMsg });

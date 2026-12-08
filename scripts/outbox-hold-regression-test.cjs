@@ -111,6 +111,8 @@ function outboxHarness(opts = {}) {
     } }; }
   }
   const identity = loadTs("lib/outreach-identity.ts", {});
+  const mailPolicy = loadTs("lib/mail-policy.ts", {});
+  const suppression = loadTs("lib/email-suppression.ts", {});
   const outbox = loadTs("lib/email-outbox.ts", {
     "@supabase/supabase-js": { createClient: () => db },
     "resend": { Resend: FakeResend },
@@ -119,6 +121,8 @@ function outboxHarness(opts = {}) {
     "@/lib/email-templates": { sendBlockedReason: () => null },
     "@/lib/contact-basis": { hasVerifiedContactBasis: (value) => String(value || "").includes("published on https://") },
     "@/lib/acquisition-qualification": { hasVerifiedOperationalNeedForAutomaticOutreach: () => opts.autoEligible !== false },
+    "@/lib/mail-policy": mailPolicy,
+    "@/lib/email-suppression": suppression,
   });
   return { state, db, identity, outbox };
 }
@@ -150,6 +154,8 @@ function automationHarness({ leads, sendEmail }) {
     },
   };
   const identity = loadTs("lib/outreach-identity.ts", {});
+  const mailPolicy = loadTs("lib/mail-policy.ts", {});
+  const suppression = loadTs("lib/email-suppression.ts", {});
   const errorModule = loadTs("lib/email-outbox.ts", {
     "@supabase/supabase-js": { createClient: () => db },
     "resend": { Resend: class {} },
@@ -158,6 +164,8 @@ function automationHarness({ leads, sendEmail }) {
     "@/lib/email-templates": { sendBlockedReason: () => null },
     "@/lib/contact-basis": { hasVerifiedContactBasis: (value) => String(value || "").includes("published on https://") },
     "@/lib/acquisition-qualification": { hasVerifiedOperationalNeedForAutomaticOutreach: () => true },
+    "@/lib/mail-policy": mailPolicy,
+    "@/lib/email-suppression": suppression,
   });
   const automation = loadTs("lib/automation.ts", {
     "@supabase/supabase-js": { createClient: () => db },
@@ -177,6 +185,7 @@ function automationHarness({ leads, sendEmail }) {
     "@/lib/lead-stats": { phoenixDayStartIso: () => "2026-11-22T07:00:00.000Z" },
     "@/lib/email-validation": { checkMailability: async (email) => ({ ok: true, email }) },
     "@/lib/internet-intelligence": { verifiedOutreachDetail: () => undefined },
+    "@/lib/mail-policy": mailPolicy,
     "@/lib/score-thresholds": {
       FALLBACK_SCORE: 50, SCORE_KEEP_THRESHOLD: 20, SCORE_SEND_THRESHOLD: 20,
       scoreAllowsSend: (score) => score >= 20 && score !== 50,

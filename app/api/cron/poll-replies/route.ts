@@ -191,7 +191,8 @@ async function markReplyProcessed(messageId: string): Promise<void> {
 }
 
 async function handle(msg: GraphMessage) {
-  const from = (msg.from?.emailAddress?.address || "").trim().toLowerCase();
+  const rawFrom = (msg.from?.emailAddress?.address || "").trim().toLowerCase();
+  const from = rawFrom.replace(/^prvs=[^=]+=/, "");
   if (!from) return { skipped: "no sender address" };
 
   const match = await findLeadForReply(from, msg.subject);
@@ -283,7 +284,7 @@ async function handleGET(req: NextRequest) {
   }
 
   try {
-    const messages = await fetchRecentInbox(50, 7);
+    const messages = await fetchRecentInbox(150, 14);
     const results: any[] = [];
 
     for (const msg of messages) {

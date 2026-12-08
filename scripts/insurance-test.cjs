@@ -16,10 +16,13 @@ function load(file) {
   const exports = {};
   cache.set(file, exports);
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText,
-    { exports, require: name => load(name.startsWith('@/')
-        ? path.resolve(process.cwd(), name.slice(2) + '.ts')
-        : path.resolve(path.dirname(file), name + '.ts')),
-      URL, URLSearchParams, AbortSignal, fetch: testFetch, console, Date, setTimeout, process });
+    { exports, require: name => {
+        if (name === 'node:crypto' || name === 'crypto') return require('node:crypto');
+        if (name.startsWith('@/')) return load(path.resolve(process.cwd(), name.slice(2) + '.ts'));
+        if (name.startsWith('.')) return load(path.resolve(path.dirname(file), name + '.ts'));
+        return require(name);
+      },
+      URL, URLSearchParams, AbortSignal, Buffer, TextEncoder, TextDecoder, fetch: testFetch, console, Date, setTimeout, process });
   return exports;
 }
 (async () => {
@@ -93,7 +96,7 @@ function load(file) {
   let mailboxPeers = [];
   let mailboxError = null;
   cache.set(path.resolve('lib/insurance/db.ts'), {
-    insuranceDb: () => ({ from: () => ({ select: () => ({ eq: () => ({ single: async () => ({ data: { targeting: {} }, error: null }) }) , is: () => ({ ilike: () => ({ limit: async () => ({ data: mailboxPeers, error: mailboxError }) }) }) }), update: () => ({ eq: async () => ({ error: null }) }), upsert: async (row) => { saved.push(row); return { error: null }; } }) }),
+    insuranceDb: () => ({ from: () => ({ select: () => ({ eq: () => ({ single: async () => ({ data: { targeting: {} }, error: null }), limit: async () => ({ data: [], error: null }), gte: () => ({ limit: async () => ({ data: [], error: null }) }) }), is: () => ({ ilike: () => ({ limit: async () => ({ data: mailboxPeers, error: mailboxError }) }) }) }), update: () => ({ eq: async () => ({ error: null }) }), upsert: async (row) => { saved.push(row); return { error: null }; } }) }),
     reserveInsuranceRequest: async () => true,
     INSURANCE_MONTHLY_CAP: 100,
   });
@@ -103,7 +106,9 @@ function load(file) {
 
   const touch1 = renderInsuranceEmail(person);
   assert.equal(touch1.touch, 1);
-  assert.ok(touch1.html.includes(insuranceUnsubscribeUrl(person.id)), 'every message carries a working unsubscribe link');
+  assert.ok(touch1.html.includes(insuranceUnsubscribeUrl(person.id, person.email)), 'every message carries a working unsubscribe link');
+  assert.match(touch1.html, /api\/email\/unsubscribe\?token=/);
+  assert.ok(touch1.bodyText.includes('Unsubscribe:'), 'plain text carries the opt-out');
   assert.ok(touch1.bodyText.includes('535 E Southern Ave'), 'CAN-SPAM postal address is present');
   assert.ok(touch1.html.includes(types.BOOKING_URL));
   assert.ok(touch1.html.includes('Hi Dana,'), 'a usable first name is used');

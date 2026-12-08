@@ -3,12 +3,12 @@
 // (lib/automation.ts) and the manual copy-paste Email Queue
 // (app/api/email/queue) so the two never drift.
 //
-// The footer carries the physical mailing address (CAN-SPAM) plus a real
-// one-click unsubscribe URL. /api/email/unsubscribe is exempted from the CRM's
-// Basic Auth precisely so a recipient can click it from their inbox; it was
-// fully built but nothing ever linked to it, leaving "Reply STOP" (a manual
-// process) as the only opt-out path. The link is now emitted whenever we know
-// the lead's id, and the STOP line remains as the fallback when we don't.
+// The footer carries the physical mailing address (CAN-SPAM) plus a signed
+// one-click unsubscribe URL on the CRM's own origin. The marketing site's
+// proxy Basic-auths /api/email, so a link built from NEXT_PUBLIC_APP_URL can
+// challenge the recipient before this app records the opt-out.
+
+import { unsubscribeLink } from "@/lib/unsubscribe-token";
 
 export const COMPANY_NAME = "Full Stack Services LLC";
 
@@ -49,31 +49,21 @@ export function sendBlockedReason(): string | null {
 export const UNSUBSCRIBE_LINE = "Reply STOP to unsubscribe from future emails.";
 
 /**
- * Absolute unsubscribe URL for a lead, or null when the id or the app URL is
- * unknown (a relative link is useless inside an email client).
- *
- * The query param is `lead_id`; the route also accepts the legacy `lead` name.
+ * Absolute unsubscribe URL for a lead, or null when the id is missing.
+ * The route still accepts legacy `lead_id` / `lead` links already in inboxes.
  */
-// Production alias, used when the env var is unset or still holds the template
-// placeholder. CAN-SPAM requires a working opt-out in EVERY message, so this
-// must never degrade to the manual "Reply STOP" line just because an env var
-// drifted — that turns a compliance guarantee into a config accident.
-const FALLBACK_APP_URL = "https://fullstack-crm-nine.vercel.app";
-
-function appBaseUrl(): string {
-  const raw = (process.env.NEXT_PUBLIC_APP_URL || "").trim().replace(/\/+$/, "");
-  const usable = raw.startsWith("https://") && !/your-deployed-domain/i.test(raw);
-  return usable ? raw : FALLBACK_APP_URL;
-}
-
-export function unsubscribeUrl(leadId?: string | null): string | null {
+export function unsubscribeUrl(leadId?: string | null, email?: string | null): string | null {
   if (!leadId) return null;
-  return `${appBaseUrl()}/api/email/unsubscribe?lead_id=${encodeURIComponent(leadId)}`;
+  try {
+    return unsubscribeLink({ kind: "lead", id: String(leadId), email: email || undefined });
+  } catch {
+    return null;
+  }
 }
 
 // HTML footer appended to every outbound email body.
-export function footerHtml(leadId?: string | null): string {
-  const url = unsubscribeUrl(leadId);
+export function footerHtml(leadId?: string | null, email?: string | null): string {
+  const url = unsubscribeUrl(leadId, email);
   const optOut = url
     ? `<a href="${url}" style="color:#999;">Unsubscribe</a> from future emails.`
     : UNSUBSCRIBE_LINE;
@@ -84,8 +74,8 @@ ${COMPANY_NAME}<br>${COMPANY_MAILING_ADDRESS}<br>${optOut}
 }
 
 // Plain-text footer for the copy-paste view.
-export function footerText(leadId?: string | null): string {
-  const url = unsubscribeUrl(leadId);
+export function footerText(leadId?: string | null, email?: string | null): string {
+  const url = unsubscribeUrl(leadId, email);
   const optOut = url ? `Unsubscribe: ${url}` : UNSUBSCRIBE_LINE;
   return `${COMPANY_NAME}\n${COMPANY_MAILING_ADDRESS}\n${optOut}`;
 }
@@ -115,6 +105,21 @@ const PETER_SIGNATURE = [
   "Owner, Full Stack Services LLC",
   "fullstackservicesllc.net",
 ];
+
+function greetingName(ownerName: string, company: string): string {
+  const raw = ownerName.trim();
+  if (!raw || raw.toLowerCase() === "there" || raw.toLowerCase() === company.trim().toLowerCase()) return "there";
+  if (/[{}<>@]|https?:|\b(n\/a|unknown|owner|test)\b/i.test(raw)) return "there";
+  const first = raw.split(/\s+/)[0].replace(/[^A-Za-z'’-]/g, "");
+  if (!/^[A-Za-z][A-Za-z'’-]{1,20}$/.test(first)) return "there";
+  return first;
+}
+
+function usableDetail(value?: string | null): string | undefined {
+  const text = (value || "").replace(/\s+/g, " ").trim();
+  if (!text || /[{}]|<\w|\bundefined\b|\bnull\b/i.test(text)) return undefined;
+  return text.length > 280 ? `${text.slice(0, 277)}...` : text;
+}
 
 function messageParagraphs(emailNum: number, ownerName: string, company: string, verifiedDetail?: string): string[] {
   // Kept deliberately short. 352 sends of the previous long-form "own vs rent
@@ -167,21 +172,23 @@ export function renderOutreachEmail(opts: {
   leadId?: string | null;
   /** Lead's owner_name. Blank/missing renders the "there" fallback. */
   ownerName?: string | null;
+  /** Recipient address, bound into the signed unsubscribe token. */
+  email?: string | null;
   /** A source-verified company fact; omitted when research is not strong enough. */
   verifiedDetail?: string | null;
 }): RenderedOutreachEmail {
-  const company = opts.businessName;
+  const company = (opts.businessName || "").trim() || "your business";
   const emailNum = Math.min((opts.emailSentCount || 0) + 1, 3);
-  const ownerName = (opts.ownerName || "").trim() || "there";
+  const ownerName = greetingName(opts.ownerName || "", company);
 
   const subject = SUBJECTS[emailNum](company);
-  const paragraphs = messageParagraphs(emailNum, ownerName, company, opts.verifiedDetail?.trim());
+  const paragraphs = messageParagraphs(emailNum, ownerName, company, usableDetail(opts.verifiedDetail));
   const html =
     `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; color:#222; font-size:15px; line-height:1.6;">` +
     paragraphs.map((paragraph) => `<p style="margin:0 0 16px;">${esc(paragraph)}</p>`).join("") +
-    footerHtml(opts.leadId) +
+    footerHtml(opts.leadId, opts.email) +
     `</div>`;
-  const bodyText = `${paragraphs.join("\n\n")}\n\n${footerText(opts.leadId)}`;
+  const bodyText = `${paragraphs.join("\n\n")}\n\n${footerText(opts.leadId, opts.email)}`;
   const copyText = `Subject: ${subject}\n\n${bodyText}`;
 
   return { emailNum, subject, html, messageText: paragraphs.join("\n\n"), bodyText, copyText };
@@ -192,6 +199,7 @@ export function renderEditedOutreachEmail(opts: {
   subject: string;
   messageText: string;
   leadId: string;
+  email?: string | null;
 }): RenderedOutreachEmail {
   const subject = opts.subject.replace(/[\r\n]+/g, " ").trim();
   const messageText = opts.messageText.trim();
@@ -199,9 +207,9 @@ export function renderEditedOutreachEmail(opts: {
   const html =
     `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; color:#222; font-size:15px; line-height:1.6;">` +
     paragraphs.map((paragraph) => `<p style="margin:0 0 16px;">${esc(paragraph).replace(/\n/g, "<br>")}</p>`).join("") +
-    footerHtml(opts.leadId) +
+    footerHtml(opts.leadId, opts.email) +
     `</div>`;
-  const bodyText = `${messageText}\n\n${footerText(opts.leadId)}`;
+  const bodyText = `${messageText}\n\n${footerText(opts.leadId, opts.email)}`;
   return {
     emailNum: opts.emailNum,
     subject,

@@ -11,6 +11,8 @@ function load(file,imports){
   return exports;
 }
 const identity=load('outreach-identity',{});
+const mailPolicy=load('mail-policy',{});
+const suppression=load('email-suppression',{});
 const {DUPLICATE_MAILBOX_HOLD}=identity;
 const errorModule=load('email-outbox',{
   '@supabase/supabase-js':{createClient:()=>({})},resend:{Resend:class{}},
@@ -18,6 +20,7 @@ const errorModule=load('email-outbox',{
   '@/lib/email-templates':{sendBlockedReason:()=>null},
   '@/lib/contact-basis':{hasVerifiedContactBasis:value=>String(value||'').includes('published on https://')},
   '@/lib/acquisition-qualification':{hasVerifiedOperationalNeedForAutomaticOutreach:()=>true},
+  '@/lib/mail-policy':mailPolicy,'@/lib/email-suppression':suppression,
 });
 const {PersistedEmailReviewHoldError,PersistedEmailCancelledError}=errorModule;
 async function main(){
@@ -51,6 +54,7 @@ async function main(){
     '@/lib/email-templates':{sendBlockedReason:()=>null},
     '@/lib/contact-basis':{hasVerifiedContactBasis:value=>String(value||'').includes('published on https://')},
     '@/lib/acquisition-qualification':{hasVerifiedOperationalNeedForAutomaticOutreach:()=>true},
+    '@/lib/mail-policy':mailPolicy,'@/lib/email-suppression':suppression,
   });
   await assert.rejects(()=>sendSavedEmail(recipient,'subject','body'),e=>e.name==='PersistedEmailReviewHoldError');
   assert.equal(saved.status,'needs_review');
@@ -68,6 +72,7 @@ async function main(){
     '@supabase/supabase-js':{createClient:()=>pipelineDb},'@/lib/ai-scoring':{},'@/lib/acquisition-qualification':{hasVerifiedOperationalNeedForAutomaticOutreach:()=>true,getSourcedOperationalEvidence:()=>[]},'@/lib/resend':{sendEmail},'@/lib/outreach-identity':identity,
     '@/lib/contact-basis':{hasVerifiedContactBasis:value=>String(value||'').includes('published on https://')},'@/lib/server-app-origin':{serverAppOrigin:()=> 'https://crm.example.invalid'},
     '@/lib/email-outbox':{PersistedEmailReviewHoldError,PersistedEmailCancelledError},
+    '@/lib/mail-policy':mailPolicy,
     '@/lib/email-templates':{sendBlockedReason:()=>null,renderOutreachEmail:()=>({subject:'subject',html:'body',bodyText:'body'})},
     '@/lib/outreach-markets':{marketApproved:()=>true},'@/lib/email-sequence':{},'@/lib/audit':{},
     '@/lib/lead-stats':{phoenixDayStartIso:()=>''},'@/lib/email-validation':{checkMailability:async email=>({ok:true,email})},
