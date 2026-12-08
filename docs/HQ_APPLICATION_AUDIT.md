@@ -1,5 +1,7 @@
 # Full Stack HQ: application inventory and integration decisions
 
+Current operating status is the Dec 7, 2026 session in [PROJECT_STATUS.md](PROJECT_STATUS.md). This file is the 2026-11-01 inventory. PR #30 is merged. The delivery note in the section below records the audit date.
+
 The latest hierarchy and implementation plan is [HQ_WORKSPACE_REFACTOR.md](HQ_WORKSPACE_REFACTOR.md): two workspaces, with HVAC nested under Full Stack.
 
 ## Delivery boundary
@@ -9,9 +11,10 @@ Audit date: 2026-11-01 (Phoenix). Local baseline is
 `main` and `preservation/insurance-schema-repair` preserve the repair. HQ work
 belongs on `feat/full-stack-hq`, in a separate commit. A local Git bundle also
 preserves the original history. Shell DNS cannot resolve GitHub; the connected
-GitHub app rejects Git tree writes and Actions reruns with HTTP 403. Phase 1
-production delivery, deployment and pipeline verification remain blocked.
-Do not describe local success as a production deployment.
+GitHub app rejects Git tree writes and Actions reruns with HTTP 403. On this
+audit date, Phase 1 production delivery, deployment and pipeline verification
+were blocked. Do not describe local success as a production deployment. Read
+the Dec 7, 2026 session in PROJECT_STATUS.md for current status.
 
 ## Evidence and limits
 

@@ -1,4 +1,46 @@
+# Dec 7, 2026 session
+
+America/Phoenix. This is the current operating picture for the CRM repo status log. Sections below this entry are earlier checkpoints.
+
+## CRM
+
+- PR #30 (cold-email deliverability fix) is merged on `main` (`ba23c5328362963203f3616382cff7702406eb77`).
+- 353 earlier cold emails got zero replies, most likely because SPF was failing on the shared sending domain.
+- Separate cold-email domain DNS is still open.
+- Database restructuring and cleanup are deferred.
+
+## Marketing site
+
+`fullstackservicesllc.net` is live. It sells AI ops and missed-call recovery for owner-run HVAC, plumbing, and roofing shops in the Phoenix Valley. The core offer is the $997 Business Systems Assessment, with 6 live Stripe payment links on the site.
+
+## GoHighLevel
+
+Location `7xWNqjhuqE7VMHd8OPKj`.
+
+- Published: Confirm+Reminders, No-Show Rebook, Speed to Lead, Missed Call Text-Back, Quote Follow-Up, Review Request.
+- `Review_link` custom value is set.
+- Trade field added to the Application Form.
+- Conversation AI "Trades Demo Receptionist" runs in Suggestive mode on SMS and live chat.
+- Main number (916) 579-6733 is A2P approved. The toll-free number was dropped.
+- Stripe is intentionally not connected in GoHighLevel.
+
+## Google Business Profile
+
+Awaiting video verification. Edits are pending until then: hours Monday–Saturday 3:30–7 PM, service area, phone, and description.
+
+## Open items
+
+- Google Business Profile video verification.
+- Booking tool decision (Calendly vs GoHighLevel) and calendar hours.
+- Cold-email domain DNS.
+- Socials.
+- Database cleanup.
+
+---
+
 # November 22, 2026 — CRM duplicate-mailbox alert repair checkpoint
+
+Historical checkpoint. The Dec 7, 2026 session above is the current status.
 
 ## Verified production state
 
@@ -34,7 +76,7 @@ The focused fix is committed on `fix/duplicate-mailbox-send-deferrals` (`f6e44f4
 
 # CRM project status and handoff
 
-Updated November 15, 2026 (America/Phoenix). This is the CRM handoff summary. The website repository's `STATUS_REPORT.md` is the master work log; `docs/legion/GOLD-CHECKLIST.md` owns the four phases. Do not create a second roadmap here.
+November 15, 2026 handoff (America/Phoenix), kept as history. The Dec 7, 2026 session at the top of this file is the current status. The website repository's `STATUS_REPORT.md` is the master work log; `docs/legion/GOLD-CHECKLIST.md` owns the four phases. Do not create a second roadmap here.
 
 Canonical repositories: `PeterdQuinn/fullstackservicesllc` (website/portal/owner entry) and `PeterdQuinn/fullstack-crm` (this CRM/HQ). Each has its own Vercel deployment from `main`. The old `fullstack-crm-hq` remote is retired.
 
@@ -46,7 +88,9 @@ Canonical repositories: `PeterdQuinn/fullstackservicesllc` (website/portal/owner
 - Existing cloud AI providers and fallback order remain supported. Self-hosted worker/model services do not impose local-only application routing.
 - LangGraph/Activepieces runtime commissioning, recovery and persistence were verified on the Mac. It requires the Mac powered and logged in; backups remain on the same disk. This notes update did not rerun live health checks.
 
-## Latest work: local, not released
+## November 15 follow-up, recorded then as local and unreleased
+
+This subsection is the November 15 working-tree note. The new modules it names (`lib/operator-auth.ts`, `lib/auth-credentials.ts`, `lib/cron-auth.ts`, `scripts/backend-auth-test.cjs`) are absent from this repository.
 
 | Files | Change |
 | --- | --- |
@@ -63,6 +107,8 @@ These follow-up changes are local working-tree files: no commit, push or deploym
 
 ## Phase position and direction
 
+The phase notes below are the November 15 position. Open items as of Dec 7, 2026 are in the session at the top of this file.
+
 1. **Phase 1: primary CRM audit/security complete within recorded scope.** Preserve migration history, tenant boundaries, duplicate/suppression checks and outreach guards. Separate insurance database work remains deferred.
 2. **Phase 2: operational acceptance open.** Installed runtime, persistence and controlled recovery are verified. The November 15 completion review requires unattended startup/cold-boot verification, off-device backup/restore and endurance evidence before full completion. Fresh 5:42 PM Arizona check found all six services healthy; that does not close those requirements.
 3. **Phase 3: Qwen3 evaluation in progress.** Consultant grounding remains held. Next evaluate actual consumer contracts, representative contexts, deadlines/cancellation/load, latency and cost while retaining cloud fallback behavior.
@@ -71,6 +117,8 @@ These follow-up changes are local working-tree files: no commit, push or deploym
 Next release step: review local source, verify protected-preview owner and standalone CRM access, and obtain the required approval before production rollout. Record actual commit/push/deployment evidence afterward. Resolve Phase 2 operational acceptance before advancing phases. Earlier Phase 3 evaluations remain evidence; cleanup does not constitute model approval.
 
 ## Remaining gaps
+
+Recorded November 15, 2026. The Dec 7, 2026 open items are in the session at the top of this file.
 
 - Production review-queue connectivity to the Mac is not configured; new lead intake remains disabled.
 - Generic LangGraph tasks are approval-required and take no external action; a completed business-agent team is not implied.

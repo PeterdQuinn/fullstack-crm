@@ -1,6 +1,6 @@
 # Full Stack Services LLC — Internal Sales CRM
 
-Current work, verified releases, remaining gaps and four-phase direction: **[Project status and handoff](docs/PROJECT_STATUS.md)**. Read this before the older setup and feature descriptions below.
+Current work, verified releases, remaining gaps and four-phase direction: **[Project status and handoff](docs/PROJECT_STATUS.md)**. The Dec 7, 2026 session in that file is the current operating picture (marketing site, GoHighLevel, Google Business Profile, and open items). Read it before the older setup and feature descriptions below.
 
 Internal outbound sales CRM that runs itself. Leads are **discovered
 automatically** from Google Places + OpenStreetMap across whatever niches and
@@ -83,9 +83,11 @@ fine.
 
 ## Meeting Booking (Calendly)
 
-Booking runs through a single Calendly link — no Google Calendar OAuth, no
-refresh tokens, no custom free/busy code. Calendly is already connected to the
-owner's calendar, so it creates the event on both sides itself.
+When a reply is classified **Interested**, this CRM emails one Calendly link.
+The app has no Google Calendar OAuth, no refresh tokens, and no custom
+free/busy code. As of Dec 7, 2026, the booking-tool decision (Calendly vs
+GoHighLevel) and calendar hours are still open. See the Dec 7 session in
+[docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md).
 
 The link lives in `lib/reply-actions.ts`:
 
