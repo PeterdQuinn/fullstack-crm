@@ -64,9 +64,15 @@ the source contracts, authentication, data ownership and deduplication rules.
 
 URL: https://www.fullstackservicesllc.net/
 
-Observed role: public custom software and managed services marketing, service
-and industry pages, project examples, consultation funnel, and a `/portal`
-entry. It links the supplied HVAC dashboard as an operations platform demo.
+Dec 7, 2026: the site is live. It sells AI ops and missed-call recovery for
+owner-run HVAC, plumbing, and roofing shops in the Phoenix Valley. The core
+offer is the $997 Business Systems Assessment, with 6 live Stripe payment
+links on the site.
+
+An earlier inspection recorded public custom software and managed services
+marketing, service and industry pages, project examples, a consultation funnel,
+and a `/portal` entry. It linked the supplied HVAC dashboard as an operations
+platform demo.
 The existence of a portal link does not establish its auth provider or a
 working authenticated client application. No repository or Vercel project
 mapping is inferred from this domain.

@@ -223,7 +223,7 @@ Each reply is classified into eight categories and acted on:
 `lib/graph-inbox.ts` · `lib/reply-actions.ts` · `lib/reply-policy.ts`
 
 ### 8. Book and close
-Calendly link, call queue with logged outcomes, bookings, onboarding hand-off.
+The CRM emails the Calendly link from `lib/reply-actions.ts`, then tracks the call queue, logged outcomes, bookings, and the onboarding hand-off. As of the Dec 7, 2026 session, the booking-tool decision (Calendly vs GoHighLevel) and calendar hours are still open. See [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md).
 
 ---
 
@@ -237,12 +237,19 @@ the Resend domain, turned on 2026-09-09 and verified end to end by reading a
 sent message back out of the mailbox and confirming the pixel and rewritten
 links). Historical sends predate it and will always read 0% opened.
 
-Sending domain: `fullstackservicesllc.net`, verified in Resend — DKIM on the
-root, MAIL FROM on `send.`, SPF passing on the envelope domain. Authentication
-has never been the problem.
+Cold outreach and transactional mail are separate reputations
+(`lib/mail-policy.ts`). Transactional mail stays on `RESEND_FROM_EMAIL`. Cold
+outreach uses `OUTREACH_FROM_EMAIL` and `OUTREACH_DOMAIN` when those are set,
+and otherwise keeps the existing sender so a deploy does not mail from an
+unverified domain. PR #30 (cold-email deliverability fix) is merged. 353
+earlier cold emails got zero replies, most likely because SPF was failing on
+the shared sending domain (`fullstackservicesllc.net`). Separate cold-email
+domain DNS is still open.
 
-Measured as of 2026-09-09: **353 sent, 334 delivered (94.6%), 9 bounced (2.5%),
-0 complaints, 0 replies.** Mail is reaching inboxes; nothing has answered.
+A 2026-09-09 reading of those sends recorded 353 sent, 334 delivered (94.6%),
+9 bounced (2.5%), 0 complaints, and 0 replies. This section then said SPF was
+passing on that domain (DKIM on the root, MAIL FROM on `send.`) and that
+authentication had never been the problem. That conclusion is withdrawn.
 
 ---
 
@@ -488,6 +495,7 @@ There are now contract checks for both shapes.
 | `lib/automation-runs.ts` | Cron auth, pause gate, run recording |
 | `lib/automation-schedule.ts` | The schedule the UI reads |
 | `lib/email-outbox.ts` | Transactional send path |
+| `lib/mail-policy.ts` | Cold vs transactional sender, outreach domain, cold-send pacing |
 | `lib/lead-research.ts` | Scheduled internet research |
 | `lib/fact-extraction.ts` | The one observation allowed into an email |
 | `lib/suppression.ts` | Per-channel suppression semantics |

@@ -4,6 +4,10 @@ This supersedes the initial top-level HVAC navigation proposal. The existing
 application becomes HQ; no additional app, repository or database is created.
 Repair commit e172d7bf12a49cc56342d1a25846e7aeca2abdf0 stays unchanged.
 
+Dec 7, 2026: database restructuring and cleanup are deferred. This file remains
+the workspace plan. It does not authorize a database restructure or cleanup.
+Current status is the Dec 7, 2026 session in [PROJECT_STATUS.md](PROJECT_STATUS.md).
+
 ## Feature mapping before implementation
 
 | Existing source | Workspace | Business unit | Reuse decision |
