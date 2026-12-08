@@ -5,6 +5,11 @@ import { canonicalMailbox, mailboxSearch, mailboxSendBlock, DUPLICATE_MAILBOX_HO
 import { sendBlockedReason } from "@/lib/email-templates";
 import { hasVerifiedContactBasis } from "@/lib/contact-basis";
 import { hasVerifiedOperationalNeedForAutomaticOutreach } from "@/lib/acquisition-qualification";
+import { canonicalEmail, ilikeExact } from "@/lib/email-suppression";
+import {
+  isColdMessageType, listUnsubscribeHeaders, outreachDailyCap, outreachFrom, outreachReplyTo,
+  textPart, transactionalFrom, transactionalReplyTo, waitForColdGap,
+} from "@/lib/mail-policy";
 
 const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
 const INELIGIBLE_RECIPIENT = "Recipient no longer eligible";
@@ -36,6 +41,23 @@ export class PersistedEmailCancelledError extends Error {
 export function trackingForKey(key: string) {
   const match = /^crm-([0-9a-f-]{36})-(email-[123]|booking-link)$/.exec(key);
   return { lead_id: match?.[1] || null, message_type: match?.[2].replaceAll("-", "_") || "notification" };
+}
+
+function missingRelation(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false;
+  return error.code === "42P01" || error.code === "PGRST205" || /does not exist|schema cache/i.test(error.message || "");
+}
+
+/** null means the suppression list could not be read and the send must wait. */
+async function addressSuppressed(recipient: string): Promise<boolean | null> {
+  const email = canonicalEmail(recipient);
+  if (!email) return true;
+  const { data, error } = await db.from("email_suppressions").select("reason").eq("email", email).limit(1);
+  if (error) return missingRelation(error) ? false : null;
+  if ((data || []).some((row: { reason?: string }) => row.reason)) return true;
+  const peers = await db.from("leads").select("email,opt_out,complained,status").ilike("email", ilikeExact(email)).limit(20);
+  if (peers.error) return null;
+  return (peers.data || []).some((lead) => canonicalEmail(lead.email) === email && (lead.opt_out || lead.complained || lead.status === "Do Not Contact"));
 }
 
 async function finalize(id: string) {
@@ -131,14 +153,42 @@ async function deliver(item: any): Promise<{ id: string }> {
       throw new Error("Email deferred: " + blocked);
     }
   }
+  const cold = isColdMessageType(item.message_type);
+  const suppressed = await addressSuppressed(item.recipient);
+  if (suppressed === null) throw new Error("Cannot verify suppression list");
+  if (suppressed) {
+    const { error: saveError } = await db.from("email_outbox").update({ status: "cancelled", error_message: "Recipient unsubscribed" }).eq("id", item.id);
+    if (saveError) throw new Error(saveError.message);
+    throw new PersistedEmailCancelledError(item.idempotency_key);
+  }
+  if (cold) {
+    const sender = outreachFrom();
+    const replyTo = outreachReplyTo();
+    const sendLimit = outreachDailyCap();
+    if (item.sender !== sender || item.reply_to !== replyTo || item.send_limit !== sendLimit) {
+      const { error: identityError } = await db.from("email_outbox").update({
+        sender, reply_to: replyTo, send_limit: sendLimit,
+      }).eq("id", item.id);
+      if (identityError) throw new Error(`Could not apply outreach sender: ${identityError.message}`);
+    }
+  }
   const { data, error } = await db.rpc("claim_email_outbox", { p_id: item.id });
   if (error) throw new Error(`Cannot reserve saved email: ${error.message}`);
   const claimed = data?.[0];
   if (!claimed) throw new Error("Email deferred: daily cap, active send, or delivery review required");
   try {
+    if (cold) await waitForColdGap();
     const provider = new Resend(process.env.RESEND_API_KEY);
-    const result = await provider.emails.send({ from: claimed.sender, to: claimed.recipient,
-      subject: claimed.subject, html: claimed.html, replyTo: claimed.reply_to }, { idempotencyKey: claimed.idempotency_key });
+    const headers = listUnsubscribeHeaders(claimed.html);
+    const result = await provider.emails.send({
+      from: claimed.sender,
+      to: claimed.recipient,
+      subject: claimed.subject,
+      html: claimed.html,
+      text: textPart(claimed.html, claimed.body_text),
+      replyTo: claimed.reply_to,
+      ...(headers ? { headers } : {}),
+    }, { idempotencyKey: claimed.idempotency_key });
     if (result.error || !result.data?.id) throw new Error(result.error?.message || "Provider returned no message ID");
     const { error: saveError } = await db.from("email_outbox").update({ status: "sent",
       provider_message_id: result.data.id, accepted_at: new Date().toISOString(), error_message: null }).eq("id", claimed.id);
@@ -160,13 +210,15 @@ export async function sendSavedEmail(email: string, subject: string, html: strin
   idempotencyKey?: string, tracking?: { bodyText?: string; source?: "owner" | "automation"; limit?: number }) {
   const key = idempotencyKey || `crm-notification-${randomUUID()}`;
   const trackingFields = trackingForKey(key);
+  const cold = isColdMessageType(trackingFields.message_type);
   // Ignore duplicates rather than replacing a payload that may already have
   // reached the provider. A retry must replay exactly what was saved first.
   const { error } = await db.from("email_outbox").upsert({
     idempotency_key: key, ...trackingFields, recipient: email,
-    sender: process.env.RESEND_FROM_EMAIL || "peter@fullstackservicesllc.net",
-    reply_to: replyTo || "owner@fullstackservicesllc.net", subject, html,
-    body_text: tracking?.bodyText || html, source: tracking?.source || "automation", send_limit: tracking?.limit || 40,
+    sender: cold ? outreachFrom() : transactionalFrom(),
+    reply_to: replyTo || (cold ? outreachReplyTo() : transactionalReplyTo()), subject, html,
+    body_text: tracking?.bodyText || textPart(html), source: tracking?.source || "automation",
+    send_limit: cold ? outreachDailyCap() : (tracking?.limit || 40),
   }, { onConflict: "idempotency_key", ignoreDuplicates: true });
   if (error) throw new Error(`Email not sent: could not save outgoing message: ${error.message}`);
   const { data: item, error: readError } = await db.from("email_outbox").select("*").eq("idempotency_key", key).single();

@@ -56,10 +56,19 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-key-here
 |----------|-----|
 | `SUPABASE_SERVICE_ROLE_KEY` | Every server route. Never exposed to the browser. |
 | `CRON_SECRET` | Guards every `/api/cron/*` verb **and** `/api/scrape-phone`, which the enrichment stages call over HTTP |
-| `APP_USERNAME` / `APP_PASSWORD` | The CRM login. Make the password long and random — the per-IP brake slows a brute force, it does not stop one. |
+| `APP_USERNAME` / `APP_PASSWORD` | Seed admin and the marketing gateway's Basic auth. These keep working after per-user accounts exist, so Peter is not locked out. Make the password long and random. |
+| `SEED_ADMIN_USERNAME` / `SEED_ADMIN_PASSWORD` | Optional. Defaults to `APP_USERNAME` / `APP_PASSWORD`. The first successful sign-in inserts this admin into `app_users` (migration 036). The env password is never removed. |
+| `CRM_GATEWAY_USERNAME` / `CRM_GATEWAY_PASSWORD` | Optional. Accept the marketing site's proxy Basic credentials when they differ from `APP_USERNAME` / `APP_PASSWORD`. Leave unset while they are the same pair. |
 | `SESSION_SECRET` | Signs the session cookie. Without it the key is derived from `APP_PASSWORD` + `CRON_SECRET`, and `CRON_SECRET` lives in GitHub Actions. |
+| `UNSUBSCRIBE_SECRET` | Signs unsubscribe links. Set it once and do not rotate it casually: rotating it breaks links already in inboxes. Falls back to `SESSION_SECRET`. |
+| `CRM_DIRECT_URL` | HTTPS origin of this app that is **not** behind the marketing gateway. Unsubscribe links use it. Default `https://fullstack-crm-nine.vercel.app`. |
 | `COMPANY_MAILING_ADDRESS` | CAN-SPAM. **No email sends at all until this is a real street address or PO box.** |
-| `DAILY_SEND_CAP` | Default 40 for the FSS/HVAC workspace |
+| `DAILY_SEND_CAP` | Cold-mail ceiling when `OUTREACH_DAILY_CAP` is unset. Default 40. |
+| `OUTREACH_FROM_EMAIL` / `OUTREACH_DOMAIN` | From address (and optional domain) for cold outreach. Transactional mail stays on `RESEND_FROM_EMAIL`. Unset keeps today's sender. |
+| `OUTREACH_REPLY_TO` | Where cold replies go. Default is the existing reply-to (`owner@fullstackservicesllc.net`) so Microsoft Graph still sees them. |
+| `OUTREACH_DAILY_CAP` | Hard daily cap for cold mail. Overrides `DAILY_SEND_CAP` for that count. |
+| `OUTREACH_WARMUP_START` / `OUTREACH_WARMUP_INITIAL` / `OUTREACH_WARMUP_DAILY_INCREMENT` | `YYYY-MM-DD`, starting volume (default 5), and extra messages per Phoenix day (default 2), until `OUTREACH_DAILY_CAP`. |
+| `OUTREACH_BURST_PER_RUN` / `OUTREACH_MIN_GAP_SECONDS` | Cold emails started per cron run (default 3) and pause between them (default 8, max 30). |
 | `RESEND_API_KEY` / `RESEND_WEBHOOK_SECRET` | Sending and delivery events |
 | `MS_TENANT_ID` / `MS_CLIENT_ID` / `MS_CLIENT_SECRET` / `MS_MAILBOX` | Reading replies from Outlook |
 | `SERPAPI_API_KEY` / `PRODUCERFORGE_OLLAMA_API_KEY` | Insurance search (100 requests/month each) |

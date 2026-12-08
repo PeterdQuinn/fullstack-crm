@@ -42,7 +42,7 @@ function escapeHtml(value: string) {
   })[character]!);
 }
 
-function bookingEmail(ownerName?: string | null, leadId?: string | null) {
+function bookingEmail(ownerName?: string | null, leadId?: string | null, email?: string | null) {
   const firstName = ownerName?.trim().split(/\s+/)[0];
   const greeting = firstName ? `Hi ${escapeHtml(firstName)},` : "Hi there,";
   return {
@@ -55,7 +55,7 @@ function bookingEmail(ownerName?: string | null, leadId?: string | null) {
   </p>
   <p style="color:#666; line-height:1.6; font-size:14px;">Or copy this link into your browser: <a href="${CALENDLY_LINK}">${CALENDLY_LINK}</a></p>
   <p style="color:#333; line-height:1.6;">Looking forward to it.</p>
-  ${footerHtml(leadId)}
+  ${footerHtml(leadId, email)}
 </div>`,
   };
 }
@@ -142,7 +142,7 @@ export async function actOnReplyClassification(
       };
     }
 
-    const { subject, html } = bookingEmail(lead.owner_name, leadId);
+    const { subject, html } = bookingEmail(lead.owner_name, leadId, lead.email);
     const sendResult = await sendEmail(
       lead.email,
       subject,

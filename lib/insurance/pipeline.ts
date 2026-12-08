@@ -10,6 +10,7 @@ import { searchInsurance } from "./search";
 import { safePublicUrl, INSURANCE_STATES, type InsuranceState, type InsuranceTrack } from "./types";
 import { isImportable, sourceKind, DEFAULT_QUERIES, hostOf } from "./sources";
 import { findDuplicate, survivor } from "./dedupe";
+import { coldBurstPerRun } from "@/lib/mail-policy";
 import { sendInsuranceTouch, sendRefusal } from "./outreach";
 import { fitIsCurrent, type TargetProfiles } from "./fit";
 import { researchInsuranceFit } from "./fit-research";
@@ -486,6 +487,7 @@ export async function sendInsuranceOutreach(settings: InsuranceSettings, perRun 
   }
 
   const now = new Date().toISOString();
+  const budget = Math.min(perRun, coldBurstPerRun());
   const { data: dueTasks } = await db
     .from("insurance_tasks")
     .select("id, prospect_id, task_type")
@@ -493,11 +495,11 @@ export async function sendInsuranceOutreach(settings: InsuranceSettings, perRun 
     .lte("due_at", now)
     .like("task_type", "send_touch_%")
     .order("due_at", { ascending: true })
-    .limit(perRun);
+    .limit(budget);
 
   const followUpIds = [...new Set((dueTasks || []).map((t) => t.prospect_id))];
 
-  const { data: firstTouch, error: firstError } = await db.rpc('insurance_first_touches', { p_limit: perRun });
+  const { data: firstTouch, error: firstError } = await db.rpc('insurance_first_touches', { p_limit: budget });
   if (firstError) {
     result.errors.push(`Cannot read outreach candidates: ${firstError.message}`);
     return result;
@@ -507,7 +509,7 @@ export async function sendInsuranceOutreach(settings: InsuranceSettings, perRun 
     ? await db.from("insurance_prospects").select("*").in("id", followUpIds)
     : { data: [] as any[] };
 
-  const queue = [...(followUps || []), ...(firstTouch || [])].slice(0, perRun);
+  const queue = [...(followUps || []), ...(firstTouch || [])].slice(0, budget);
   result.eligible = queue.length;
 
   for (const prospect of queue) {

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { Webhook } from "svix";
 import { logStatusChange } from "@/lib/audit";
+import { rememberSuppressedEmail } from "@/lib/email-suppression-db";
 import { cancelPendingColdEmailTasks } from "@/lib/reply-actions";
 
 const supabase = createClient(
@@ -189,6 +190,10 @@ export async function POST(req: NextRequest) {
           .eq("id", log.lead_id), "Complained lead suppression failed");
         await cancelPendingColdEmailTasks(log.lead_id);
         await logStatusChange({ leadId: log.lead_id, from: before ?? null, to: "Do Not Contact", source: "automation" });
+        const { data: complainedLead } = await supabase.from("leads").select("email").eq("id", log.lead_id).maybeSingle();
+        await rememberSuppressedEmail(complainedLead?.email, "complaint").catch((error) => {
+          console.error("Complaint was saved on the lead but not the address list:", error instanceof Error ? error.message : error);
+        });
         break;
       }
 

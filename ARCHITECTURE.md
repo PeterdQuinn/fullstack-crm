@@ -92,6 +92,7 @@ company mailing-address delivery gate remain active.
 `supabase/migrations/033_bounded_prospect_screening.sql` ·
 `supabase/migrations/034_owner_approval_before_outreach.sql` ·
 `supabase/migrations/035_owner_authorized_automatic_outreach.sql` ·
+`supabase/migrations/036_accounts_suppression_outreach_cap.sql` ·
 `app/api/cron/screen-prospects/` · `lib/automation-schedule.ts`
 
 ### 2. Enrich — `cron/enrich-leads`, 3×/day
@@ -501,7 +502,7 @@ There are now contract checks for both shapes.
 | `lib/insurance/outreach.ts` | Insurance copy, the ten send refusals, the outbox hand-off |
 | `lib/insurance/sources.ts` | What may be imported, and how a record can be worked |
 | `lib/insurance/dedupe.ts` | When two records are one person — and when they are not |
-| `supabase/migrations/` | Schema history (034 current on this branch) |
+| `supabase/migrations/` | Schema history (036 current on this branch) |
 
 ## Insurance pipeline (`insurance-pipeline`, 07:15 and 13:15 Phoenix)
 

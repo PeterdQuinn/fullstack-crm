@@ -1,22 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
-import { SESSION_COOKIE, verifySessionToken, verifyWorkspaceToken, WORKSPACE_COOKIE, createWorkspaceToken, SESSION_MAX_AGE } from "@/lib/session";
+import { SESSION_COOKIE, verifySessionToken, verifyWorkspaceToken, WORKSPACE_COOKIE, createWorkspaceToken, SESSION_MAX_AGE, basicCredentials, matchesSeedBasic } from "@/lib/session";
 
-// Single-user HTTP Basic Auth for the CRM UI and its private API surface.
+// CRM UI and private APIs. A signed session cookie admits any account.
+// HTTP Basic still admits the env seed (APP_USERNAME / APP_PASSWORD) and, when
+// set, SEED_ADMIN_* and CRM_GATEWAY_*. The marketing site's proxy sends the
+// gateway pair on every forwarded request; that pair must keep matching one of
+// these. Database users sign in through /login and do not depend on Basic.
 // Protected prefixes are defined in `config.matcher` below:
 //   /crm, /workspace, /api/admin, /api/crm, /api/email, /api/ai
 // Intentionally NOT covered here:
 //   /api/cron/*     -> protected by CRON_SECRET inside each route
 //   /api/webhooks/* -> protected by provider signature (e.g. Svix) inside the route
-
-// Constant-time comparison to avoid leaking match length via timing.
-function safeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let mismatch = 0;
-  for (let i = 0; i < a.length; i++) {
-    mismatch |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return mismatch === 0;
-}
 
 function requireAuth(): NextResponse {
   return new NextResponse("Authentication required.", {
@@ -86,38 +80,8 @@ export async function middleware(req: NextRequest) {
     return enforceWorkspace(req);
   }
 
-  const expectedUser = process.env.APP_USERNAME;
-  const expectedPass = process.env.APP_PASSWORD;
-
-  // Fail closed: if credentials are not configured, deny access.
-  if (!expectedUser || !expectedPass) {
-    return requireAuth();
-  }
-
-  const header = req.headers.get("authorization") || "";
-  if (!header.startsWith("Basic ")) {
-    return requireAuth();
-  }
-
-  let decoded: string;
-  try {
-    decoded = atob(header.slice("Basic ".length));
-  } catch {
-    return requireAuth();
-  }
-
-  const sep = decoded.indexOf(":");
-  if (sep === -1) {
-    return requireAuth();
-  }
-
-  const user = decoded.slice(0, sep);
-  const pass = decoded.slice(sep + 1);
-
-  // Evaluate both comparisons without short-circuiting.
-  const userOk = safeEqual(user, expectedUser);
-  const passOk = safeEqual(pass, expectedPass);
-  if (!userOk || !passOk) {
+  const presented = basicCredentials(req.headers.get("authorization"));
+  if (!presented || !matchesSeedBasic(presented.username, presented.password)) {
     return requireAuth();
   }
 

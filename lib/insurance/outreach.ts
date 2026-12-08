@@ -1,4 +1,7 @@
 import { COMPANY_MAILING_ADDRESS, mailingAddressConfigured } from "@/lib/email-templates";
+import { canonicalEmail } from "@/lib/email-suppression";
+import { insuranceColdFrom, insuranceColdReplyTo, listUnsubscribeHeaders, outreachDailyCap, phoenixDayStartIso, textPart, waitForColdGap } from "@/lib/mail-policy";
+import { unsubscribeLink } from "@/lib/unsubscribe-token";
 import { BOOKING_URL, INSURANCE_WEBSITE, type InsuranceProspect, type InsuranceTrack } from "./types";
 import { fitIsCurrent, type FitAssessment, type TargetProfile } from "./fit";
 import { insuranceDb } from "./db";
@@ -33,13 +36,8 @@ export function insuranceSendBlockedReason(): string | null {
   return null;
 }
 
-function appBaseUrl(): string {
-  const raw = (process.env.NEXT_PUBLIC_APP_URL || "").trim().replace(/\/+$/, "");
-  return raw.startsWith("https://") ? raw : "https://fullstack-crm-nine.vercel.app";
-}
-
-export function insuranceUnsubscribeUrl(prospectId: string): string {
-  return `${appBaseUrl()}/api/email/unsubscribe?prospect_id=${encodeURIComponent(prospectId)}`;
+export function insuranceUnsubscribeUrl(prospectId: string, email?: string | null): string {
+  return unsubscribeLink({ kind: "prospect", id: prospectId, email });
 }
 
 function esc(value: string): string {
@@ -161,6 +159,7 @@ export function renderInsuranceEmail(prospect: {
   name: string;
   track: InsuranceTrack;
   state: string;
+  email?: string | null;
   email_sent_count?: number;
 }): RenderedInsuranceEmail {
   const touch = Math.min((prospect.email_sent_count || 0) + 1, MAX_TOUCHES);
@@ -171,12 +170,12 @@ export function renderInsuranceEmail(prospect: {
       : buyerTouch(touch, prospect.name, stateName);
 
   const signature = [INSURANCE_SENDER_NAME, INSURANCE_WEBSITE];
-  const unsubscribe = insuranceUnsubscribeUrl(prospect.id);
+  const unsubscribe = insuranceUnsubscribeUrl(prospect.id, prospect.email);
 
   const html =
     `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; color:#222; font-size:15px; line-height:1.6;">` +
     paragraphs.map((p) => `<p style="margin:0 0 16px;">${esc(p)}</p>`).join("") +
-    `<p style="margin:24px 0;"><a href="${BOOKING_URL}" style="background:#0f766e;color:#fff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:600;display:inline-block;">Find a time to talk →</a></p>` +
+    `<p style="margin:24px 0;">If a short conversation is useful, pick a time here: <a href="${BOOKING_URL}">${BOOKING_URL}</a></p>` +
     signature.map((line) => `<p style="margin:0;">${esc(line)}</p>`).join("") +
     `<hr style="border:none;border-top:1px solid #eee;margin:28px 0 12px;">` +
     `<p style="color:#999;font-size:12px;line-height:1.5;margin:0;">${esc(INSURANCE_SENDER_NAME)}<br>${esc(INSURANCE_MAILING_ADDRESS)}<br>` +
@@ -264,30 +263,47 @@ export async function sendInsuranceTouch(
     return { sent: false, reason: "shared mailbox; held for review" };
   }
 
+  const recipient = canonicalEmail(prospect.email);
+  if (!recipient) return { sent: false, reason: "invalid recipient email" };
+  const { data: suppressed, error: suppressionError } = await db.from("email_suppressions")
+    .select("reason").eq("email", recipient).limit(5);
+  if (suppressionError) return { sent: false, reason: "suppression list could not be verified" };
+  if ((suppressed || []).some((row: { reason?: string }) => row.reason)) return { sent: false, reason: "asked not to be contacted" };
+
+  const cap = Math.min(options.dailyCap, outreachDailyCap());
+  const { data: sentRows, error: capError } = await db.from("insurance_email_outbox")
+    .select("id").eq("status", "sent").gte("last_attempt_at", phoenixDayStartIso()).limit(500);
+  if (capError) return { sent: false, reason: "daily cap could not be verified" };
+  if ((sentRows || []).length >= cap) return { sent: false, reason: "Email deferred: daily cap" };
+
   const rendered = renderInsuranceEmail(prospect);
+  const headers = listUnsubscribeHeaders(rendered.html);
 
   // The outbox row carries the prospect id so finalization can do the
   // bookkeeping inside the send transaction.
   const key = `ins-${prospect.id}-touch-${rendered.touch}`;
+  const sender = insuranceColdFrom();
+  const replyTo = insuranceColdReplyTo();
   const { error } = await db.from("insurance_email_outbox").upsert(
     {
       idempotency_key: key,
       insurance_prospect_id: prospect.id,
       message_type: `insurance_touch_${rendered.touch}`,
       recipient: prospect.email.trim(),
-      sender: process.env.INSURANCE_FROM_EMAIL || process.env.RESEND_FROM_EMAIL || "peter@fullstackservicesllc.net",
-      reply_to: process.env.INSURANCE_REPLY_TO || process.env.RESEND_FROM_EMAIL || "owner@fullstackservicesllc.net",
+      sender,
+      reply_to: replyTo,
       subject: rendered.subject,
       html: rendered.html,
       body_text: rendered.bodyText,
       source: options.source || "automation",
-      send_limit: options.dailyCap,
+      send_limit: cap,
     },
     { onConflict: "idempotency_key", ignoreDuplicates: true }
   );
   if (error) throw new Error(`Insurance email not sent: could not save outgoing message: ${error.message}`);
 
-  const providerResponse = await fetch("https://api.resend.com/emails", { method: "POST", headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY || ""}`, "Content-Type": "application/json", "Idempotency-Key": key }, body: JSON.stringify({ from: process.env.INSURANCE_FROM_EMAIL || process.env.RESEND_FROM_EMAIL || "peter@fullstackservicesllc.net", to: [prospect.email.trim()], reply_to: process.env.INSURANCE_REPLY_TO || process.env.RESEND_FROM_EMAIL, subject: rendered.subject, html: rendered.html }) });
+  await waitForColdGap();
+  const providerResponse = await fetch("https://api.resend.com/emails", { method: "POST", headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY || ""}`, "Content-Type": "application/json", "Idempotency-Key": key }, body: JSON.stringify({ from: sender, to: [prospect.email.trim()], reply_to: replyTo, subject: rendered.subject, html: rendered.html, text: textPart(rendered.html, rendered.bodyText), headers }) });
   const result = await providerResponse.json().catch(() => ({}));
   if (!providerResponse.ok || !result.id) throw new Error(result.message || "Insurance email provider returned no message ID");
   await db.from("insurance_email_outbox").update({ status: "sent", provider_message_id: result.id, last_attempt_at: new Date().toISOString() }).eq("idempotency_key", key);

@@ -44,6 +44,7 @@ fs.writeFileSync(
       files: [
         "lib/email-validation.ts",
         "lib/email-templates.ts",
+        "lib/unsubscribe-token.ts",
         "lib/email-sequence.ts",
         "lib/lead-stats.ts",
         "lib/research-evidence.ts",
@@ -151,7 +152,7 @@ const rendered = emailTemplates.renderOutreachEmail({
   ownerName: "<script>alert(1)</script>",
   emailSentCount: 0,
 });
-check("outreach includes unsubscribe URL", rendered.html.includes("/api/email/unsubscribe?lead_id="));
+check("outreach includes unsubscribe URL", rendered.html.includes("/api/email/unsubscribe?token="));
 check("recipient name is HTML escaped", !rendered.html.includes("<script>"));
 const edited = emailTemplates.renderEditedOutreachEmail({
   leadId: "edited-message",
@@ -160,7 +161,7 @@ const edited = emailTemplates.renderEditedOutreachEmail({
   messageText: "My approved message\n\n<script>alert(1)</script>",
 });
 check("edited email preserves approved subject and message", edited.subject === "My approved subject" && edited.bodyText.includes("My approved message"));
-check("edited email protects HTML and compliance footer", !edited.html.includes("<script>") && edited.bodyText.includes(emailTemplates.COMPANY_MAILING_ADDRESS) && edited.bodyText.includes("/api/email/unsubscribe?lead_id="));
+check("edited email protects HTML and compliance footer", !edited.html.includes("<script>") && edited.bodyText.includes(emailTemplates.COMPANY_MAILING_ADDRESS) && edited.bodyText.includes("/api/email/unsubscribe?token="));
 const ownershipFollowup = emailTemplates.renderOutreachEmail({
   leadId: "service-wizard",
   businessName: "Service Wizard",
@@ -648,7 +649,7 @@ check("owner must confirm source review before email approval", researchRoute.in
 check("research evidence migration exists", read("supabase/migrations/010_research_evidence.sql").includes("lead_research_facts"));
 const unsubscribeRoute = read("app/api/email/unsubscribe/route.ts");
 const workspaceRoute = read("app/api/crm/workspace/route.ts");
-check("unsubscribe cancels pending outreach", unsubscribeRoute.includes('from("follow_up_tasks")') && unsubscribeRoute.includes('status: "cancelled"'));
+check("unsubscribe cancels pending outreach", read("lib/email-suppression-db.ts").includes('from("follow_up_tasks")') && read("lib/email-suppression-db.ts").includes('status: "cancelled"'));
 check("suppressed leads cannot be restored through general edits", workspaceRoute.includes("Restore requires a dedicated reviewed action"));
 check("suppressed leads cannot receive booking replies", read("lib/reply-actions.ts").includes('action: "suppressed_no_contact"'));
 check("suppressed leads cannot be logged as calls", read("app/api/crm/log-call/route.ts").includes("suppressed and cannot be contacted"));

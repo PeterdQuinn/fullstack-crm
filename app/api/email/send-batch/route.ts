@@ -8,6 +8,7 @@ import { checkMailability } from "@/lib/email-validation";
 import { marketRejectionReason } from "@/lib/outreach-markets";
 import { phoenixDayStartIso } from "@/lib/lead-stats";
 import { MANUAL_SEND_CAP, nextFollowUpAt } from "@/lib/email-sequence";
+import { outreachDailyCap } from "@/lib/mail-policy";
 import { verifiedOutreachDetail } from "@/lib/internet-intelligence";
 
 const supabase = createClient(
@@ -36,9 +37,10 @@ export async function POST(req: NextRequest) {
     if (countError) throw new Error(`Daily send-cap lookup failed: ${countError.message}`);
 
     const emailsSentToday = sentCount || 0;
-    if (emailsSentToday >= MANUAL_SEND_CAP) {
+    const sendCap = Math.min(MANUAL_SEND_CAP, outreachDailyCap());
+    if (emailsSentToday >= sendCap) {
       return NextResponse.json(
-        { error: `Manual daily limit (${MANUAL_SEND_CAP}) reached`, totalSent: 0 },
+        { error: `Manual daily limit (${sendCap}) reached`, totalSent: 0 },
         { status: 429 }
       );
     }
@@ -120,6 +122,7 @@ export async function POST(req: NextRequest) {
       leadId: lead.id,
       businessName: lead.business_name,
       ownerName: lead.owner_name,
+      email: lead.email,
       emailSentCount: lead.email_sent_count || 0,
       verifiedDetail: verifiedOutreachDetail((lead.lead_internet_observations || []).map((item: any) => ({ category: item.category, signal: item.signal, value: item.value, sourceLabel: item.source_label, sourceUrl: item.source_url, observedAt: item.observed_at, confidence: item.confidence, growthDirection: item.growth_direction, identityScore: item.identity_score, matchReasons: item.match_reasons, evidenceType: item.evidence_type, publishedAt: item.published_at, corroborationCount: item.corroboration_count }))),
     });
@@ -132,7 +135,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "The subject or message is too long" }, { status: 400 });
     }
     const rendered = requestedSubject && requestedMessage
-      ? renderEditedOutreachEmail({ emailNum, subject: requestedSubject, messageText: requestedMessage, leadId: lead.id })
+      ? renderEditedOutreachEmail({ emailNum, subject: requestedSubject, messageText: requestedMessage, leadId: lead.id, email: lead.email })
       : approved;
     const { subject, html, bodyText } = rendered;
 

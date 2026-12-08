@@ -11,6 +11,7 @@ import { phoenixDayStartIso } from "@/lib/lead-stats";
 import { checkMailability } from "@/lib/email-validation";
 import { FALLBACK_SCORE, SCORE_KEEP_THRESHOLD, SCORE_SEND_THRESHOLD, scoreAllowsSend } from "@/lib/score-thresholds";
 import { hasVerifiedContactBasis } from "@/lib/contact-basis";
+import { coldBurstPerRun, outreachDailyCap } from "@/lib/mail-policy";
 import { serverAppOrigin } from "@/lib/server-app-origin";
 
 // Shared automation-pipeline logic, callable in-process (from the cron) or via
@@ -35,19 +36,15 @@ const SCRAPE_TIMEOUT_MS = 9000;
 // A single lead keeps sequential scrape + hosted-model inference safely below
 // the platform deadline; each cron invocation is a durable checkpoint.
 const SCORE_BATCH = 1;
-// Max emails per run. Sends fewer if fewer qualify — never forces a number.
-// 3 scheduled runs a day x 15 = 45, so DAILY_SEND_CAP is the real governor.
-// At 10 the per-run cap silently capped the day at 30 and the daily cap never bound.
-const SEND_CAP_PER_RUN = 15;
-// Hard ceiling on outbound emails per Phoenix calendar day, counted from
-// outreach_log rather than tracked in memory. A per-RUN cap alone is not a
-// daily limit: automation is scheduled every 30 minutes, so a per-run cap of 12
-// would still allow 12 x 48 = 576 sends/day. Counting what has already gone out
-// today makes the limit hold no matter how often the cron fires, how many runs
-// overlap, or how many times someone triggers it by hand.
-// Env-overridable so a new sending domain can be warmed up slowly (start ~10/day
-// and ramp) instead of opening at full volume on cold reputation.
-export const DAILY_SEND_CAP = Math.max(1, Number(process.env.DAILY_SEND_CAP) || 40);
+// Max cold emails this invocation will start. The daily cap is still the ceiling.
+// Default 3 so a run cannot dump the whole day's allowance in one minute.
+// Set OUTREACH_BURST_PER_RUN=15 to restore the previous burst.
+const SEND_CAP_PER_RUN = coldBurstPerRun();
+// Hard ceiling on outbound cold emails per Phoenix calendar day.
+// OUTREACH_DAILY_CAP overrides DAILY_SEND_CAP. OUTREACH_WARMUP_START ramps
+// toward that ceiling. Counting what has already gone out today makes the
+// limit hold no matter how often the cron fires.
+export const DAILY_SEND_CAP = outreachDailyCap();
 // A lead must have all of these (non-null, non-empty) to be scored. City/state
 // and other fields (socials, employees, founded_year, ...) may stay null.
 const REQUIRED_FIELDS = ["business_name", "email", "phone"] as const;
@@ -573,6 +570,7 @@ export async function runAutomationPhase(phase: string): Promise<PhaseResult> {
         leadId: lead.id,
         businessName: lead.business_name,
         ownerName: (lead as any).owner_name,
+        email: lead.email,
         emailSentCount: lead.email_sent_count || 0,
         verifiedDetail: getSourcedOperationalEvidence(lead, summary)[0]?.value,
       });

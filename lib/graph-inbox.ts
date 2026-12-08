@@ -65,27 +65,85 @@ export async function graphToken(): Promise<string> {
   return cachedToken.value;
 }
 
+function mailboxAddress(value?: string | null): string | null {
+  const match = (value || "").match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+  return match ? match[0].toLowerCase() : null;
+}
+
+/** Mailboxes that can receive a reply. The primary is required; the rest are best-effort. */
+export function replyMailboxes(): string[] {
+  const found = [
+    process.env.MS_MAILBOX,
+    process.env.OUTREACH_REPLY_TO,
+    process.env.INSURANCE_REPLY_TO,
+    process.env.REPLY_TO_EMAIL,
+    process.env.RESEND_REPLY_TO,
+  ].map(mailboxAddress).filter((value): value is string => Boolean(value));
+  return [...new Set(found)];
+}
+
+async function listFolder(mailbox: string, folder: string, since: string, pageSize: number): Promise<GraphMessage[]> {
+  const token = await graphToken();
+  const select = "id,subject,bodyPreview,receivedDateTime,isRead,from,body,conversationId";
+  const filter = `receivedDateTime ge ${since}`;
+  const queries = [
+    new URLSearchParams({ $filter: filter, $top: String(pageSize), $orderby: "receivedDateTime desc", $select: select }),
+    new URLSearchParams({ $filter: filter, $top: String(pageSize), $select: select }),
+  ];
+  let response: Response | null = null;
+  let json: { value?: GraphMessage[]; error?: { message?: string } } = {};
+  for (const params of queries) {
+    response = await fetch(
+      `${GRAPH}/users/${encodeURIComponent(mailbox)}/mailFolders/${folder}/messages?${params}`,
+      { headers: { Authorization: `Bearer ${token}`, Prefer: 'outlook.timezone="UTC"' } }
+    );
+    json = await response.json().catch(() => ({}));
+    if (response.ok) break;
+  }
+  if (!response?.ok) {
+    throw new Error(`Graph fetch failed (${response?.status ?? 0}): ${json.error?.message || "unknown"}`);
+  }
+  return json.value ?? [];
+}
+
 /** Recent inbox messages, newest first, regardless of read state.
  *
  * Outlook read state cannot be the processing marker: the owner may read a
  * reply before the daily CRM poll. `outreach_log.provider_message_id` plus its
  * received/processed status is the durable CRM-side marker instead.
+ *
+ * Also reads Junk: cold mail that fails SPF lands there, and so do the replies
+ * a recipient sends from that folder. A second mailbox is polled when Reply-To
+ * is not MS_MAILBOX, because Graph only sees the mailbox it is pointed at.
  */
-export async function fetchRecentInbox(limit = 50, days = 7): Promise<GraphMessage[]> {
-  const token = await graphToken();
-  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
-  const params = new URLSearchParams({
-    "$filter": `receivedDateTime ge ${since}`,
-    "$top": String(limit),
-    "$orderby": "receivedDateTime desc",
-    "$select": "id,subject,bodyPreview,receivedDateTime,isRead,from,body,conversationId",
-  });
-  const url = `${GRAPH}/users/${encodeURIComponent(process.env.MS_MAILBOX!)}/mailFolders/inbox/messages?${params}`;
+export async function fetchRecentInbox(limit = 150, days = 14): Promise<GraphMessage[]> {
+  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const mailboxes = replyMailboxes();
+  const primary = mailboxAddress(process.env.MS_MAILBOX);
+  if (!primary) throw new Error("Microsoft Graph not configured — missing MS_MAILBOX");
+  const collected = new Map<string, GraphMessage>();
+  const page = Math.min(50, limit);
 
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(`Graph fetch failed (${res.status}): ${json.error?.message || "unknown"}`);
-  return json.value ?? [];
+  for (const mailbox of mailboxes.length ? mailboxes : [primary]) {
+    let inbox: GraphMessage[];
+    try {
+      inbox = await listFolder(mailbox, "inbox", since, page);
+    } catch (error) {
+      if (mailbox === primary) throw error;
+      console.error(`Reply mailbox ${mailbox} could not be read:`, error instanceof Error ? error.message : error);
+      continue;
+    }
+    for (const message of inbox) collected.set(message.id, message);
+    try {
+      for (const message of await listFolder(mailbox, "junkemail", since, page)) collected.set(message.id, message);
+    } catch (error) {
+      console.error(`Junk folder for ${mailbox} could not be read:`, error instanceof Error ? error.message : error);
+    }
+  }
+
+  return [...collected.values()]
+    .sort((a, b) => Date.parse(b.receivedDateTime) - Date.parse(a.receivedDateTime))
+    .slice(0, limit);
 }
 
 export async function markRead(messageId: string): Promise<void> {
