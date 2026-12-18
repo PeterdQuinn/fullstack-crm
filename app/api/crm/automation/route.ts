@@ -32,7 +32,7 @@ export async function GET() {
     db.from("leads").select("id", { count: "exact", head: true }).gte("created_at", dayStart),
     db.from("lead_internet_intelligence").select("lead_id", { count: "exact", head: true }).gte("researched_at", dayStart),
   ]);
-  const error = settings.error || runs.error || outbox.error;
+  const error = settings.error || runs.error || outbox.error || sentToday.error || discoveredToday.error || researchedToday.error;
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
   const runRows = runs.data || [];
