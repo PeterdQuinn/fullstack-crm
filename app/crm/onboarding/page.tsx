@@ -95,7 +95,13 @@ export default function OnboardingPage() {
           <a href="https://app.gohighlevel.com/accounts" target="_blank" rel="noopener noreferrer" className="rounded-lg border border-slate-600 px-4 py-2 text-sm font-semibold text-white">Client accounts</a>
           <a href="https://app.gohighlevel.com/affiliate_portal/terms-and-conditions" target="_blank" rel="noopener noreferrer" className="rounded-lg border border-slate-600 px-4 py-2 text-sm font-semibold text-white">Affiliate portal (admin)</a>
         </div>
-        <p className="mt-3 text-xs text-slate-400">Affiliate enrollment and a verified referral URL are required before sharing a referral link. These are administrative links, not client invitations.</p>
+        <div className="mt-5 rounded-xl border border-slate-700 bg-slate-900 p-4">
+          <h3 className="font-semibold text-white">Client-owned HighLevel account</h3>
+          <p className="mt-1 text-sm text-slate-300">If a client prefers to own their HighLevel subscription, share the referral link below instead of creating a managed location. Full Stack Services may earn a commission on qualifying subscriptions. The client chooses their plan and accepts HighLevel's terms directly.</p>
+          <a href="https://www.gohighlevel.com/?fp_ref=full-stack-services-llc64" target="_blank" rel="noopener noreferrer sponsored" className="mt-3 inline-flex rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white">HighLevel referral signup</a>
+          <p className="mt-2 break-all text-xs text-slate-400">https://www.gohighlevel.com/?fp_ref=full-stack-services-llc64</p>
+        </div>
+        <p className="mt-3 text-xs text-slate-400">The account snapshots, client accounts, and affiliate portal above are administrative links, not client invitations.</p>
       </section>
       {error && <p style={{ color: "#b91c1c", background: "#fee2e2", padding: "12px", borderRadius: "6px" }}>{error}</p>}
       {loading ? (
