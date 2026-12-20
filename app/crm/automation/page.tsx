@@ -48,12 +48,14 @@ export default function AutomationPage() {
   const [saving, setSaving] = useState(false);
   const [toggling, setToggling] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [loadedAt, setLoadedAt] = useState<Date | null>(null);
 
   const load = useCallback(async () => {
     const r = await fetch("/api/crm/automation", { cache: "no-store" });
     const body = await r.json();
     if (!r.ok) throw new Error(body.error);
     setData(body);
+    setLoadedAt(new Date());
     setNiches(body.settings.niches.join("\n"));
     setLocations(body.settings.locations.map((l: any) => `${l.city}, ${l.state}`).join("\n"));
   }, []);
@@ -88,7 +90,7 @@ export default function AutomationPage() {
     )) return;
     setToggling(true); setMessage("");
     try {
-      await put(parsedSettings(turningOn), turningOn ? "Automation is running." : "Automation is paused. Nothing will send.");
+      await put(parsedSettings(turningOn), turningOn ? "Automation setting is enabled. Check execution history for actual runs." : "Automation is paused. Nothing will send.");
     } catch (e) { setMessage(e instanceof Error ? e.message : String(e)); }
     finally { setToggling(false); }
   }
@@ -107,13 +109,30 @@ export default function AutomationPage() {
 
   const on = data.settings.enabled;
   const broken = data.health.brokenStages;
+  const workflow = [
+    { title: "Discover", summary: "Find and screen businesses", ids: ["discover-leads", "screen-prospects"] },
+    { title: "Qualify", summary: "Evidence, contacts and scoring", ids: ["enrich-leads", "research-leads", "process-discovered-leads"] },
+    { title: "Engage", summary: "First touch and follow-ups", ids: ["automation", "process-followups"] },
+    { title: "Respond", summary: "Handle replies and opt-outs", ids: ["poll-replies"] },
+    { title: "Report", summary: "Owner digest and alerts", ids: ["daily-digest"] },
+  ];
 
   return (
-    <main className="mx-auto max-w-5xl space-y-6 px-4 py-5 sm:px-6 sm:py-8">
-      <div className="border-b border-gray-200 pb-4">
-        <h1 className="text-xl font-bold text-gray-900 sm:text-2xl">Automation</h1>
-        <p className="text-xs text-gray-400 sm:text-sm">Whether the system is running, and what it has done.</p>
-      </div>
+    <main className="mx-auto max-w-7xl space-y-6 px-4 py-5 sm:px-6 sm:py-8">
+      <header className="rounded-2xl bg-slate-950 p-6 text-white sm:p-8">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <p className="text-xs font-semibold tracking-widest text-sky-300 uppercase">Full Stack Services</p>
+            <h1 className="mt-2 text-3xl font-bold tracking-tight">Automation operations</h1>
+            <p className="mt-2 max-w-xl text-sm text-slate-300">Lead discovery, qualification, outreach and follow-up in one operational view.</p>
+          </div>
+          <div className="rounded-xl border border-slate-700 bg-slate-900 p-3 text-sm">
+            <div className="font-semibold">{!on ? "Paused" : broken.length ? "Enabled · needs attention" : "Enabled"}</div>
+            <p className="mt-1 text-xs text-slate-400">Last read: {loadedAt ? loadedAt.toLocaleTimeString("en-US", { timeZone: "America/Phoenix" }) + " AZ" : "Unavailable"}</p>
+            <button type="button" disabled={showSettings || toggling || saving} onClick={() => { setMessage(""); void load().catch((e) => setMessage(e.message)); }} className="mt-2 text-sky-300 underline disabled:opacity-50">Refresh live data</button>
+          </div>
+        </div>
+      </header>
 
       {message && <p role="status" className="rounded-lg bg-brand-light px-3 py-2 text-sm font-medium text-brand-dark">{message}</p>}
 
@@ -122,11 +141,11 @@ export default function AutomationPage() {
           <div>
             <div className="flex items-center gap-2">
               <span className={`inline-block h-3 w-3 rounded-full ${on ? "bg-status-won" : "bg-gray-400"}`} />
-              <span className="text-lg font-bold text-gray-900">{on ? "Running" : "Paused"}</span>
+              <span className="text-lg font-bold text-gray-900">{on ? "Enabled" : "Paused"}</span>
             </div>
             <p className="mt-1 text-sm text-gray-600">
               {on
-                ? `Sending up to ${data.today.cap} cold emails a day on the schedule below.`
+                ? `Configured to send up to ${data.today.cap} cold emails a day on the schedule below.`
                 : "Nothing will be discovered, scored, or sent until you turn this on."}
             </p>
           </div>
@@ -166,7 +185,37 @@ export default function AutomationPage() {
       </section>
 
       <section>
-        <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-gray-500">Stages</h2>
+        <h2 className="text-lg font-semibold text-slate-900">Lead response workflow</h2>
+        <p className="mb-4 mt-1 text-sm text-slate-600">Latest recorded runs in the past 24 hours (up to 300). A configured stage is not proof of successful execution.</p>
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+          {workflow.map((step, index) => {
+            const stages = data.stages.filter((stage) => step.ids.includes(stage.stage));
+            const failed = stages.some((stage) => stage.broken);
+            const observed = stages.length === step.ids.length && stages.every((stage) => stage.lastStatus === "success" || stage.lastStatus === "completed");
+            const label = failed ? "Needs attention" : observed ? "Success observed" : "Not fully verified";
+            return <div key={step.title} className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="flex items-center justify-between gap-2"><span className="text-xs font-semibold text-slate-400">{String(index + 1).padStart(2, "0")}</span><span className={`rounded-full px-2 py-1 text-xs font-medium ${failed ? "bg-red-100 text-red-800" : observed ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`}>{label}</span></div>
+              <h3 className="mt-4 font-semibold text-slate-900">{step.title}</h3>
+              <p className="mt-1 text-xs text-slate-500">{step.summary}</p>
+              <ul className="mt-4 space-y-2 border-t border-slate-100 pt-3 text-xs">
+                {stages.map((stage) => <li key={stage.stage} className="flex justify-between gap-2"><span className="text-slate-700">{stage.label}</span><span className={stage.broken ? "text-red-700" : "text-slate-500"}>{stage.lastStatus || "No run"}</span></li>)}
+              </ul>
+            </div>;
+          })}
+        </div>
+        <div className="mt-4 grid gap-3 md:grid-cols-2">
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <h3 className="font-semibold text-slate-900">Booking & client delivery</h3>
+            <p className="mt-1 text-sm text-slate-600">GoHighLevel manages booking, reminders and client accounts. These external actions are not measured by the CRM run log.</p>
+            <a href="/crm/onboarding" className="mt-3 inline-block text-sm font-semibold text-brand hover:underline">Open onboarding queue →</a>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <h3 className="font-semibold text-slate-900">Evidence & safeguards</h3>
+            <p className="mt-1 text-sm text-slate-600">Counts are CRM activity, not booked appointments or revenue. Check consent, duplicates, reply status and outbox holds before acting.</p>
+            <a href="/crm/replies" className="mt-3 inline-block text-sm font-semibold text-brand hover:underline">Review replies →</a>
+          </div>
+        </div>
+        <h2 className="mb-3 mt-7 text-lg font-semibold text-slate-900">Execution history</h2>
         <div className="overflow-x-auto rounded-xl border border-gray-200 bg-white">
           <table className="w-full text-sm">
             <thead>
@@ -207,12 +256,12 @@ export default function AutomationPage() {
       <section>
         <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-gray-500">
           Outgoing mail <span className="font-normal normal-case tracking-normal text-gray-400">
-            · {Object.entries(data.outbox.counts).map(([k, v]) => `${v} ${k}`).join(", ") || "nothing yet"}
+            · Latest {data.outbox.total} records · {Object.entries(data.outbox.counts).map(([k, v]) => `${v} ${k}`).join(", ") || "nothing yet"}
           </span>
         </h2>
         {data.outbox.needsAttention.length === 0 ? (
           <p className="rounded-xl border border-gray-200 bg-white p-4 text-sm text-gray-500">
-            Nothing stuck. Messages only appear here when they need a decision.
+            No review items in the latest outbox records. This is not a whole-database check.
           </p>
         ) : (
           <div className="space-y-2">
