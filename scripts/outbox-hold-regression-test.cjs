@@ -77,6 +77,10 @@ function outboxHarness(opts = {}) {
             const tenant = filters.tenant_id;
             state.peerTenantFilters.push(tenant);
             result = { data: state.peers.filter((p) => p.tenant_id === tenant), error: null };
+          } else if (table === "email_suppressions") {
+            result = { data: opts.suppressionRows === undefined ? [] : opts.suppressionRows, error: opts.suppressionError || null };
+          } else if (table === "leads" && Object.prototype.hasOwnProperty.call(filters, "email")) {
+            result = { data: opts.addressPeers === undefined ? [] : opts.addressPeers, error: opts.addressPeersError || null };
           } else if (table === "outreach_log") {
             result = { data: state.history, error: null };
           } else if (table === "email_outbox") {
@@ -255,6 +259,46 @@ function automationHarness({ leads, sendEmail }) {
   assert.match(identity.mailboxSendBlock(lead.email, "email_1", [{ id: "x", email: lead.email, tenant_id: "tenant-a", opt_out: true }], []), /suppressed/i);
   assert.match(identity.mailboxSendBlock(lead.email, "email_2", [{ id: "x", email: lead.email, tenant_id: "tenant-a" }], [{ direction: "inbound" }]), /replied/i);
   assert.match(identity.mailboxSendBlock(lead.email, "email_1", [{ id: "x", email: lead.email, tenant_id: "tenant-a" }], [{ direction: "outbound", message_type: "email_1", provider_message_id: "existing" }]), /already received/i);
+
+
+  // Migration 036 / unreadable suppression is a hard release gate, not "clear".
+  for (const options of [
+    { suppressionError: { code: "42P01", message: "relation absent" } },
+    { suppressionError: { code: "PGRST205", message: "not in cache" } },
+    { suppressionError: { code: "42501", message: "permission denied" } },
+    { suppressionRows: null },
+    { addressPeersError: { message: "peer lookup failed" } },
+    { addressPeers: null },
+    { addressPeers: Array.from({ length: 21 }, () => ({ email: lead.email })) },
+  ]) {
+    const uncertain = outboxHarness(options);
+    await assert.rejects(uncertain.outbox.sendSavedEmail(lead.email, "subject", "body", undefined, key), /Cannot verify suppression list/);
+    assert.equal(uncertain.state.claimCalls, 0);
+    assert.equal(uncertain.state.providerCalls.length, 0);
+    assert.equal(uncertain.state.row.status, "pending");
+  }
+  for (const options of [
+    { suppressionRows: [{ reason: "recipient request" }] },
+    { suppressionRows: [{ reason: "" }] },
+    { addressPeers: [{ email: lead.email, opt_out: true }] },
+    { addressPeers: [{ email: lead.email, bounced: true }] },
+    { addressPeers: [{ email: lead.email, status: "Bad Email" }] },
+  ]) {
+    const suppressed = outboxHarness(options);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await assert.rejects(suppressed.outbox.sendSavedEmail(lead.email, "subject", "body", undefined, key),
+        (err) => err.name === "PersistedEmailCancelledError");
+    }
+    assert.equal(suppressed.state.row.status, "cancelled");
+    assert.equal(suppressed.state.claimCalls, 0);
+    assert.equal(suppressed.state.providerCalls.length, 0);
+  }
+  // Never auto-cancel on an unknown schema; retry after a confirmed migration.
+  const verified = outboxHarness();
+  await verified.outbox.sendSavedEmail(lead.email, "subject", "body", undefined, key);
+  assert.equal(verified.state.claimCalls, 1);
+  assert.equal(verified.state.providerCalls.length, 1);
+  console.log("PASS 13 suppression readiness / cancellation / clear-delivery cases; all provider calls mocked.");
 
   // Exact successful delivery idempotency prevents duplicate provider calls.
   const successful = outboxHarness();

@@ -13,6 +13,7 @@ import {
 
 const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
 const INELIGIBLE_RECIPIENT = "Recipient no longer eligible";
+const UNSUBSCRIBED_RECIPIENT = "Recipient unsubscribed";
 
 /** A normal automation skip only when the database already records this exact hold. */
 export class PersistedEmailReviewHoldError extends Error {
@@ -43,21 +44,21 @@ export function trackingForKey(key: string) {
   return { lead_id: match?.[1] || null, message_type: match?.[2].replaceAll("-", "_") || "notification" };
 }
 
-function missingRelation(error: { code?: string; message?: string } | null): boolean {
-  if (!error) return false;
-  return error.code === "42P01" || error.code === "PGRST205" || /does not exist|schema cache/i.test(error.message || "");
-}
-
 /** null means the suppression list could not be read and the send must wait. */
 async function addressSuppressed(recipient: string): Promise<boolean | null> {
   const email = canonicalEmail(recipient);
   if (!email) return true;
   const { data, error } = await db.from("email_suppressions").select("reason").eq("email", email).limit(1);
-  if (error) return missingRelation(error) ? false : null;
-  if ((data || []).some((row: { reason?: string }) => row.reason)) return true;
-  const peers = await db.from("leads").select("email,opt_out,complained,status").ilike("email", ilikeExact(email)).limit(20);
-  if (peers.error) return null;
-  return (peers.data || []).some((lead) => canonicalEmail(lead.email) === email && (lead.opt_out || lead.complained || lead.status === "Do Not Contact"));
+  // Migration 036 and a readable suppression table are release prerequisites.
+  // Missing schema is uncertainty, not permission to contact an address.
+  if (error || !Array.isArray(data)) return null;
+  if (data.length > 0) return true;
+  const peers = await db.from("leads").select("email,opt_out,complained,bounced,status").ilike("email", ilikeExact(email)).limit(21);
+  if (peers.error || !Array.isArray(peers.data)) return null;
+  if (peers.data.some((lead) => canonicalEmail(lead.email) === email &&
+    (lead.opt_out || lead.complained || lead.bounced || ["Do Not Contact", "Bad Email"].includes(lead.status)))) return true;
+  // Do not treat a truncated set as evidence that nobody opted out.
+  return peers.data.length > 20 ? null : false;
 }
 
 async function finalize(id: string) {
@@ -79,7 +80,7 @@ async function deliver(item: any): Promise<{ id: string }> {
     throw new Error("Email outbox requires owner review: " + (item.error_message || "unclassified hold"));
   }
   if (item.status === "cancelled") {
-    if (item.error_message === INELIGIBLE_RECIPIENT) {
+    if ([INELIGIBLE_RECIPIENT, UNSUBSCRIBED_RECIPIENT].includes(item.error_message)) {
       throw new PersistedEmailCancelledError(item.idempotency_key);
     }
     throw new Error("Email outbox was cancelled: " + (item.error_message || "unclassified cancellation"));
@@ -157,7 +158,7 @@ async function deliver(item: any): Promise<{ id: string }> {
   const suppressed = await addressSuppressed(item.recipient);
   if (suppressed === null) throw new Error("Cannot verify suppression list");
   if (suppressed) {
-    const { error: saveError } = await db.from("email_outbox").update({ status: "cancelled", error_message: "Recipient unsubscribed" }).eq("id", item.id);
+    const { error: saveError } = await db.from("email_outbox").update({ status: "cancelled", error_message: UNSUBSCRIBED_RECIPIENT }).eq("id", item.id);
     if (saveError) throw new Error(saveError.message);
     throw new PersistedEmailCancelledError(item.idempotency_key);
   }
