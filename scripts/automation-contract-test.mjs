@@ -533,21 +533,26 @@ for (const route of ["discover-leads", "screen-prospects", "enrich-leads", "rese
   "process-followups", "poll-replies", "daily-digest", "insurance-pipeline"]) {
   check(`GitHub schedule maps: ${route}`, workflow.includes(`routes=${route}`));
 }
-check("reply polling is daily", workflow.includes('cron: "30 14-23 * * *"'));
-check("followup processing is daily after reply polling", workflow.includes('cron: "35 14-23 * * *"'));
-check("daily discovery and three daily send passes", workflow.includes('cron: "0 13 * * *"') && workflow.includes('cron: "0 16,19,22 * * *"'));
+check("automatic schedule trigger is disabled", !/^  schedule:/m.test(workflow) && !workflow.includes("cron:"));
+check("manual workflow_dispatch remains enabled", /^  workflow_dispatch:/m.test(workflow));
+const dispatchOptions = workflow.match(/workflow_dispatch:[\s\S]*?options:\s*\[([^\]]+)\]/)?.[1] ?? "";
+check("manual workflow_dispatch keeps every CRM route",
+  ["discover-leads", "screen-prospects", "enrich-leads", "research-leads", "process-discovered-leads", "automation",
+    "process-followups", "poll-replies", "daily-digest", "insurance-pipeline"]
+    .every((route) => dispatchOptions.split(",").map((value) => value.trim()).includes(route)));
 
-// The page must not describe a schedule different from the one that fires.
-// lib/automation-schedule.ts mirrors cron.yml because YAML cannot be imported.
+// The page still lists each stage; automatic firing is disabled, so the
+// contract now requires workflow_dispatch to keep that stage available by hand.
 const scheduleLib = read("lib/automation-schedule.ts");
-for (const [stage, cron] of [
-  ["discover-leads", '"0 13 * * *"'], ["screen-prospects", '"30 13 * * *"'], ["enrich-leads", '"0 14,17,20 * * *"'],
-  ["research-leads", '"45 14,17,20 * * *"'], ["process-discovered-leads", '"0 15,18,21 * * *"'],
-  ["automation", '"0 16,19,22 * * *"'], ["daily-digest", '"0 1 * * *"'],
-  ["insurance-pipeline", '"15 14,20 * * *"'],
+for (const [stage] of [
+  ["discover-leads"], ["screen-prospects"], ["enrich-leads"],
+  ["research-leads"], ["process-discovered-leads"],
+  ["automation"], ["daily-digest"],
+  ["insurance-pipeline"],
 ]) {
-  check(`schedule shown matches schedule fired: ${stage}`,
-    workflow.includes(`cron: ${cron}`) && scheduleLib.includes(`stage: "${stage}"`));
+  check(`manual workflow_dispatch keeps route: ${stage}`,
+    dispatchOptions.split(",").map((value) => value.trim()).includes(stage) &&
+    scheduleLib.includes(`stage: "${stage}"`));
 }
 // A stage that failed at 21:31 and has succeeded twice since is working. Alarming
 // on any failure in 24h trains the reader to ignore the banner.
