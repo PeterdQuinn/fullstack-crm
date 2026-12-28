@@ -19,26 +19,6 @@ name: CRM Pipeline
 # Neither matters for this pipeline, but don't treat the timing as exact.
 
 on:
-  schedule:
-    # Phoenix stays on UTC-7 year-round. Order matters: discovery -> enrichment
-    # -> scoring -> outreach -> digest.
-    - cron: "0 13 * * *"        # discover-leads       — daily 06:00 Phoenix
-    - cron: "30 13 * * *"       # screen-prospects     — daily 06:30 Phoenix, deterministic batch ≤1,000
-    - cron: "0 14,17,20 * * *"        # enrich-leads         — 07:00, 10:00, 13:00 Phoenix
-    - cron: "45 14,17,20 * * *"        # research-leads       — 07:45, 10:45, 13:45 Phoenix
-    - cron: "0 15,18,21 * * *"        # process-discovered   — 08:00, 11:00, 14:00 Phoenix
-    - cron: "0 16,19,22 * * *"        # automation           — 09:00, 12:00, 15:00 Phoenix
-    - cron: "0 1 * * *"        # daily-digest         — daily 18:00 Phoenix
-
-    # The insurance pipeline runs its four phases in one pass, twice a day.
-    # It is an order of magnitude cheaper than the HVAC stages — one capped
-    # search, a few static fetches, a few short LLM calls — and it stays behind
-    # its own switch, so a pass that finds nothing costs nothing.
-    - cron: "15 14,20 * * *"   # insurance-pipeline   — 07:15, 13:15 Phoenix
-
-    # Check replies before processing due follow-ups.
-    - cron: "30 14-23 * * *"       # poll-replies         — hourly 07:30–16:30 Phoenix
-    - cron: "35 14-23 * * *"       # process-followups    — hourly 07:35–16:35 Phoenix
   workflow_dispatch:
     inputs:
       route:
