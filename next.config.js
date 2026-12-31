@@ -9,9 +9,8 @@ const nextConfig = {
   // Keep ESM-only packages that need transpiling
   transpilePackages: ["franc", "p-limit", "linkedom"],
 
-  // Next.js 14 uses experimental.serverComponentsExternalPackages
-  experimental: {
-    serverComponentsExternalPackages: [
+  // Next.js 15 stabilizes the server external packages option.
+  serverExternalPackages: [
       "crawlee",
       "got-scraping",
       "header-generator",
@@ -24,8 +23,7 @@ const nextConfig = {
       "@crawlee/browser",
       "@apify/timeout",
       "compromise",
-    ],
-  },
+  ],
 
   webpack: (config, { isServer }) => {
     // Prevent webpack from trying to bundle playwright/chromium — they're runtime-only

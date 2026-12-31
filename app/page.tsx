@@ -90,7 +90,7 @@ const TIERS = [
 ] as const;
 
 export default async function LandingPage() {
-  if (await verifySessionToken(cookies().get(SESSION_COOKIE)?.value)) redirect("/hq");
+  if (await verifySessionToken((await cookies()).get(SESSION_COOKIE)?.value)) redirect("/hq");
   return (
     <main className={`${display.variable} ${body.variable} ${mono.variable} min-h-screen bg-[#F7F9F8] text-[#0B1F17] antialiased`} style={{ fontFamily: "var(--font-body)" }}>
       {/* ── Hero ─────────────────────────────────────────────────────────── */}
