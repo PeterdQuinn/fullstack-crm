@@ -37,6 +37,28 @@ const items=[{id:'sale',urgency:50,revenueImpact:3,occurredAt:null},{id:'failure
  assert.equal((await route.POST(request(base,'https://attacker.test'))).status,403);
  assert.equal((await route.POST(request({...base,workspace_id:'peter_quinn'}))).status,400);
  owner=null;assert.equal((await route.POST(request(base))).status,401);
+ // Next 15 request APIs are promises. Exercise both authentication paths
+ // and the signed document response with promise-shaped route params.
+ let cookieValue='valid-token',basicValue=null;
+ const requestAuth=load('lib/hq/auth.ts',{
+   'next/headers':{cookies:async()=>({get:()=>cookieValue?{value:cookieValue}:undefined}),headers:async()=>({get:()=>basicValue})},
+   '@/lib/session':{SESSION_COOKIE:'session',readSession:async value=>value==='valid-token'?{username:'session-owner'}:null,basicCredentials:value=>value==='Basic valid'?{username:'seed-owner',password:'test'}:null,matchesSeedBasic:(username,password)=>username==='seed-owner'&&password==='test'}
+ });
+ assert.equal((await requestAuth.hqOwner()).username,'session-owner');
+ cookieValue=null;basicValue='Basic valid';assert.equal((await requestAuth.hqOwner()).username,'seed-owner');
+ basicValue=null;assert.equal(await requestAuth.hqOwner(),null);
+ let signedCalls=0,docOwner=null;
+ const id='12345678-1234-1234-1234-123456789abc';
+ const docDb={from:()=>({select:()=>({eq:()=>({eq:()=>({single:async()=>({data:{storage_path:'full_stack/hvac/test.pdf',workspace_id:'full_stack',business_unit:'hvac',metadata:{filename:'test.pdf'}}})})})})}),storage:{from:()=>({createSignedUrl:async(path,ttl,options)=>{signedCalls++;assert.equal(path,'full_stack/hvac/test.pdf');assert.equal(ttl,60);assert.equal(options.download,'test.pdf');return {data:{signedUrl:'https://example.invalid/signed'}};}})}};
+ const docs=load('app/api/hq/documents/[id]/route.ts',{
+   'next/server':{NextResponse:{json:(body,{status=200}={})=>({body,status}),redirect:url=>({status:307,url,headers:new Map()})}},
+   '@/lib/hq/auth':{hqOwner:async()=>docOwner},'@/lib/hq/db':{hqDb:()=>docDb}
+ });
+ assert.equal((await docs.GET({}, {params:Promise.resolve({id})})).status,401);assert.equal(signedCalls,0);
+ docOwner={username:'test-owner'};
+ assert.equal((await docs.GET({}, {params:Promise.resolve({id:'bad'})})).status,404);assert.equal(signedCalls,0);
+ const response=await docs.GET({}, {params:Promise.resolve({id})});
+ assert.equal(response.status,307);assert.equal(response.url,'https://example.invalid/signed');assert.equal(response.headers.get('Cache-Control'),'private, no-store');assert.equal(response.headers.get('Referrer-Policy'),'no-referrer');assert.equal(signedCalls,1);
  const calls=[];
  function query(table){const state={table};const q=new Proxy({}, {get:(_,key)=>key==='then'?(resolve)=>{calls.push(state);const data=table==='leads'&&state.field==='business_name'?[{id:'111',business_name:'Acme',email:'a@test.example',business_unit:'hvac'}]:table==='follow_up_tasks'&&state.inField==='lead_id'?[{id:'task1',task_type:'call',notes:'No company name here'}]:[];return Promise.resolve({data,error:null}).then(resolve);}:(...args)=>{if(key==='ilike'){state.field=args[0];state.pattern=args[1];}if(key==='in'){state.inField=args[0];state.ids=args[1];}return q;}});return q;}
  const reads=load('lib/hq/records.ts',{'./db':{hqDb:()=>({from:query})}});

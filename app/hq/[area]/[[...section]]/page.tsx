@@ -7,7 +7,8 @@ import { HQ_ROLES,healthLabel,safeHttpsUrl } from '@/lib/hq/model';
 import RecordBoard from '@/app/_hq/RecordBoard';
 import CommandCenter from '@/app/_hq/CommandCenter';
 
-export default async function SectionPage({params,searchParams}:{params:{area:string;section?:string[]};searchParams:{q?:string}}) {
+export default async function SectionPage({params:pendingParams,searchParams:pendingSearchParams}:{params:Promise<{area:string;section?:string[]}>;searchParams:Promise<{q?:string}>}) {
+  const [params,searchParams]=await Promise.all([pendingParams,pendingSearchParams]);
   if(!['full-stack','peter-quinn','shared','admin'].includes(params.area))notFound();
   const parts=params.section||[];if(parts.length>(parts[0]==='hvac'?2:1))notFound();
   const {workspace,unit,section,hvac}=resolveSection(params.area,parts);if(!section)notFound();

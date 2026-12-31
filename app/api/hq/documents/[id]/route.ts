@@ -2,8 +2,9 @@ import { NextRequest,NextResponse } from 'next/server';
 import { hqOwner } from '@/lib/hq/auth';
 import { hqDb } from '@/lib/hq/db';
 export const dynamic='force-dynamic';
-export async function GET(req:NextRequest,{params}:{params:{id:string}}) {
+export async function GET(req:NextRequest,{params:pendingParams}:{params:Promise<{id:string}>}) {
   if(!await hqOwner())return NextResponse.json({error:'Unauthorized'},{status:401});
+  const params=await pendingParams;
   if(!/^[a-f0-9-]{36}$/i.test(params.id))return NextResponse.json({error:'Not found'},{status:404});
   try {const db=hqDb();const {data,error}=await db.from('hq_records').select('storage_path,metadata,workspace_id,business_unit').eq('id',params.id).eq('record_type','document').single();
     if(error||!data?.storage_path)return NextResponse.json({error:'Not found'},{status:404});
